@@ -26,6 +26,7 @@ from uuid import uuid4
 
 import torch
 import vllm.envs as envs_vllm
+import vllm_ascend.envs as envs_ascend
 from vllm.logger import logger
 from vllm.platforms import Platform, PlatformEnum
 
@@ -2829,7 +2830,7 @@ def _warn_aclnn_cache_limit(raw_limit: str | None = None) -> str | None:
     (<1024, e.g. 512) can evict an active chunked-prefill working set and cause
     TTFT/TPOT thrashing. Values in [1024, 4096] (recommended: 2048) stay silent.
     """
-    raw = os.environ.get(_ACLNN_CACHE_LIMIT_ENV) if raw_limit is None else raw_limit
+    raw = envs_ascend.ACLNN_CACHE_LIMIT if raw_limit is None else raw_limit
     if raw is None or not raw.strip():
         logger.info_once(
             "%s is not set (CANN defaults to 10000). For long-running dynamic-shape "
