@@ -23,6 +23,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+try:
+    import torch
+except ImportError:  # pragma: no cover - allows zero-NPU stdlib UTs without torch
+    torch = None  # type: ignore[assignment]
+
 from vllm_ascend.models.qwen4_exp.opt_config import (
     mtp_trunc_vocab_map,
     mtp_w8a8_lm_head,

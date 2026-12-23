@@ -432,6 +432,7 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
         "vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_worker.py",
         "vllm_ascend/worker/worker.py",
         "vllm_ascend/platform.py",
+        "vllm_ascend/envs.py",
         "tests/ut/models/qwen4_exp/test_qwen4_opt_framework.py",
     )
 
@@ -444,6 +445,25 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
     def test_no_legacy_monkey_patch_folders_exist(self) -> None:
         self.assertFalse((REPO_ROOT / "qwen4_a5_opt").exists(), "Legacy qwen4_a5_opt/ must be removed")
         self.assertFalse((REPO_ROOT / "qwen4_a3_opt").exists(), "Legacy qwen4_a3_opt/ must be removed")
+
+    def test_custom_op_modules_bind_torch_at_module_scope(self) -> None:
+        """Any module registering direct_register_custom_op with annotations must import torch at module scope."""
+        for rel_path in (
+            "vllm_ascend/models/qwen4_exp/mtp_opt.py",
+            "vllm_ascend/models/qwen4_exp/hc_fused.py",
+            "vllm_ascend/ops/triton/fused_shared_expert_gate.py",
+        ):
+            src = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            has_top_torch = False
+            for node in tree.body:
+                if isinstance(node, ast.Import) and any(a.name == "torch" for a in node.names):
+                    has_top_torch = True
+                elif isinstance(node, ast.Try):
+                    for sub in node.body:
+                        if isinstance(sub, ast.Import) and any(a.name == "torch" for a in sub.names):
+                            has_top_torch = True
+            self.assertTrue(has_top_torch, f"{rel_path} must bind torch at module scope for custom_op infer_schema")
 
 
 if __name__ == "__main__":

@@ -90,6 +90,23 @@ env_variables: dict[str, Callable[[], Any]] = {
     # Control the aclrtMemcpyBatchAsync compile path for KV cache offloading.
     # "1": force enable, "0": force disable, None: auto-detect from CANN headers.
     "VLLM_ASCEND_ENABLE_BATCH_MEMCPY": lambda: os.getenv("VLLM_ASCEND_ENABLE_BATCH_MEMCPY", None),
+    # Unified Qwen4-35B-A3B opt-in feature flags (default OFF, registered in opt_config.py)
+    "VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS", None),
+    "VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH", "0") == "1",
+    "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": lambda: os.getenv("VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE", "0") == "1",
+    "VLLM_ASCEND_FUSED_SHARED_GATE": lambda: os.getenv("VLLM_ASCEND_FUSED_SHARED_GATE", "0") == "1",
+    "VLLM_ASCEND_TRITON_QSA_META": lambda: os.getenv("VLLM_ASCEND_TRITON_QSA_META", "0") == "1",
+    "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE": lambda: os.getenv("VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE", "0") == "1",
+    "VLLM_ASCEND_MTP_W8A8_LM_HEAD": lambda: os.getenv("VLLM_ASCEND_MTP_W8A8_LM_HEAD", "0") == "1",
+    "VLLM_ASCEND_MTP_W8A8_MOE": lambda: os.getenv("VLLM_ASCEND_MTP_W8A8_MOE", "0") == "1",
+    "VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY": lambda: os.getenv("VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY", "0") == "1",
+    "VLLM_ASCEND_PREFILL_MTP_KV_ONLY": lambda: os.getenv("VLLM_ASCEND_PREFILL_MTP_KV_ONLY", "0") == "1",
+    "VLLM_ASCEND_MTP_TRUNC_VOCAB_MAP": lambda: os.getenv("VLLM_ASCEND_MTP_TRUNC_VOCAB_MAP", ""),
+    "VLLM_ASCEND_PINNED_SLAB_PACK": lambda: os.getenv("VLLM_ASCEND_PINNED_SLAB_PACK", "0") == "1",
+    "VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN": lambda: os.getenv("VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN", "0") == "1",
+    "VLLM_ASCEND_MOONCAKE_KV_BOTH": lambda: os.getenv("VLLM_ASCEND_MOONCAKE_KV_BOTH", "0") == "1",
+    "VLLM_ASCEND_GLC_SLEEP_NZ": lambda: os.getenv("VLLM_ASCEND_GLC_SLEEP_NZ", "0") == "1",
+    "VLLM_ASCEND_FORCE_FA3": lambda: os.getenv("VLLM_ASCEND_FORCE_FA3", "0") == "1",
 }
 
 # end-env-vars-definition
