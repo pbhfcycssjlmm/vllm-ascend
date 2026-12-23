@@ -186,6 +186,17 @@ class AscendQwen4ExpMultiTokenPredictor(upstream_mtp.Qwen4ExpMultiTokenPredictor
         if positions.ndim > 1:
             positions = positions[0]
 
+        prefill_attn_only = getattr(self, "_prefill_mtp_attn_only", None)
+        if prefill_attn_only is None:
+            from .mtp_opt import is_prefill_mtp_attn_only_active
+
+            prefill_attn_only = is_prefill_mtp_attn_only_active()
+            self._prefill_mtp_attn_only = prefill_attn_only
+        if self.num_mtp_layers == 1 and intermediate_tensors is None and prefill_attn_only:
+            from .mtp_opt import run_prefill_mtp_attn_only
+
+            return run_prefill_mtp_attn_only(self, input_ids, positions, hidden_states, inputs_embeds)
+
         # The V2 speculator builds the complete local drafter on the last
         # target PP rank. Follow the upstream Qwen4Exp contract: the absence
         # of transported intermediates identifies that local drafter entry,
@@ -270,11 +281,41 @@ class AscendQwen4ExpMTP(upstream_mtp.Qwen4ExpMTP):
 
     def process_weights_after_loading(self) -> None:
         from .hc_fused import prepare_model_textgr_weights
+        from .mtp_opt import process_mtp_opt_weights
 
         parent_hook = getattr(super(), "process_weights_after_loading", None)
         if parent_hook is not None:
             parent_hook()
         prepare_model_textgr_weights(self)
+        process_mtp_opt_weights(self)
+
+    def compute_logits(
+        self,
+        hidden_states: torch.Tensor,
+        spec_step_idx: int = 0,
+    ) -> torch.Tensor | None:
+        from .mtp_opt import maybe_compute_mtp_opt_logits
+
+        opt_logits = maybe_compute_mtp_opt_logits(self, hidden_states)
+        if opt_logits is not None:
+            return opt_logits
+        return super().compute_logits(hidden_states, spec_step_idx=spec_step_idx)
+
+    def get_top_tokens(
+        self,
+        hidden_states: torch.Tensor,
+        spec_step_idx: int = 0,
+    ) -> torch.Tensor:
+        from .mtp_opt import maybe_get_trunc_top_tokens
+
+        top_tokens = maybe_get_trunc_top_tokens(self, hidden_states)
+        if top_tokens is not None:
+            return top_tokens
+        parent_fn = getattr(super(), "get_top_tokens", None)
+        if parent_fn is not None:
+            return parent_fn(hidden_states, spec_step_idx=spec_step_idx)
+        logits = self.compute_logits(hidden_states, spec_step_idx=spec_step_idx)
+        return torch.argmax(logits, dim=-1)
 
     def embed_input_ids(
         self,

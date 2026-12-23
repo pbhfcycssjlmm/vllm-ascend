@@ -17,8 +17,10 @@
 # AscendMTPSpeculator layers the shared Ascend draft loop
 # (AscendTargetDependentARSpeculator) on upstream MTPSpeculator. All MLA-specific
 # handling lives in the base, gated by is_mla.
+from vllm.logger import logger
 from vllm.v1.worker.gpu.spec_decode.mtp.speculator import MTPSpeculator
 
+from vllm_ascend.models.qwen4_exp.opt_config import mtp_trunc_vocab_map
 from vllm_ascend.worker.v2.spec_decode.target_dependent_ar.speculator import AscendTargetDependentARSpeculator
 
 
@@ -26,4 +28,21 @@ class AscendMTPSpeculator(AscendTargetDependentARSpeculator, MTPSpeculator):
     """Ascend MTP speculator (MLA draft). All MLA handling is in the base
     (AscendTargetDependentARSpeculator)"""
 
-    pass
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not mtp_trunc_vocab_map():
+            return
+        try:
+            from vllm_ascend.utils import lmhead_tp_enable
+
+            if lmhead_tp_enable():
+                return
+        except Exception:
+            pass
+        spec_cfg = getattr(self, "speculative_config", None)
+        if getattr(spec_cfg, "draft_sample_method", None) == "probabilistic":
+            return
+        if getattr(self, "use_acceptance_estimator", False):
+            return
+        self.use_local_argmax_reduction = True
+        logger.info("[MTP-TRUNC-VOCAB] Enabled use_local_argmax_reduction=True on AscendMTPSpeculator")

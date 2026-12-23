@@ -2737,6 +2737,9 @@ class AscendQwen4ExpQSAAttention(upstream_qsa.Qwen4ExpQSAAttention):
                 self.impl.do_kv_cache_update(*cache_update_args, source_row_map=source_row_map)
         # `impl` is the class patched onto the upstream module, so its method
         # name and signature follow the tree's upstream ABI.
+        if getattr(self, "_o31_kv_only", False):
+            maybe_save_kv_layer_to_connector(self.layer_name, list(self.kv_cache))
+            return
         impl: Any = self.impl
         with attention_transfer_window():
             impl.forward(

@@ -187,6 +187,9 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel, EagleModelMixin):
             for layer in model_layers:
                 if hasattr(layer, "linear_attn"):
                     shard_gdn_heads_over_pcp(layer.linear_attn, parallel, head_parallel_group=self._head_parallel_group)
+        from .opt_config import mtp_buf_outside_compile
+
+        self._mtp_buf_outside_compile = mtp_buf_outside_compile()
         # With max_num_seqs=1 the PLE query-start buffer has a static length of
         # two. Marking that length dynamic makes TorchDynamo reject the static
         # specialization used by PLE during FULL_DECODE_ONLY graph capture.
@@ -249,7 +252,9 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel, EagleModelMixin):
                     {**intermediate_tensors.tensors, "hidden_states": sp_shard(hidden_states)}
                 )
 
-        if self.aux_hidden_state_layers and vllm_version_is("0.35.0"):
+        if (self.aux_hidden_state_layers and vllm_version_is("0.35.0")) or (
+            getattr(self, "_mtp_buf_outside_compile", False) and self._mtp_hidden_buffer is not None
+        ):
             # Main selects hc_mean or hc_mix and handles DeepStack in its own loop.
             output = self._forward_with_dflash2_aux(
                 input_ids,
@@ -379,6 +384,10 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel, EagleModelMixin):
                 sample_hidden_states = upstream_model.sp_all_gather(sample_hidden_states)[:full_num_tokens]
             sample_hidden_states = sample_hidden_states.contiguous()
         if self._mtp_hidden_buffer is not None:
+            if getattr(self, "_mtp_buf_outside_compile", False):
+                if aux_hidden_states:
+                    return sample_hidden_states, aux_hidden_states, multi_hidden
+                return sample_hidden_states, multi_hidden
             num_tokens = multi_hidden.shape[0]
             self._mtp_hidden_buffer[:num_tokens].copy_(multi_hidden)
         if aux_hidden_states:
@@ -398,6 +407,16 @@ class AscendQwen4ExpForCausalLM(ExternalPLEWeightsMixin, upstream_model.Qwen4Exp
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         shared_ple_config(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
+
+    def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None, **kwargs):
+        from .mtp_opt import unpack_mtp_hidden_buffer
+
+        out = super().forward(input_ids, positions, intermediate_tensors, inputs_embeds, **kwargs)
+        return unpack_mtp_hidden_buffer(
+            self.model,
+            out,
+            enabled=bool(getattr(self.model, "_mtp_buf_outside_compile", False)),
+        )
 
     def process_weights_after_loading(self) -> None:
         parent_hook = getattr(super(), "process_weights_after_loading", None)
@@ -463,6 +482,16 @@ class AscendQwen4ExpForConditionalGeneration(
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "model") -> None:
         shared_ple_config(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
+
+    def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None, **kwargs):
+        from .mtp_opt import unpack_mtp_hidden_buffer
+
+        out = super().forward(input_ids, positions, intermediate_tensors, inputs_embeds, **kwargs)
+        return unpack_mtp_hidden_buffer(
+            self.language_model.model,
+            out,
+            enabled=bool(getattr(self.language_model.model, "_mtp_buf_outside_compile", False)),
+        )
 
     def process_weights_after_loading(self) -> None:
         parent_hook = getattr(super(), "process_weights_after_loading", None)

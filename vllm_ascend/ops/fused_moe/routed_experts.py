@@ -247,6 +247,19 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     def apply_gmm1(self, mlp_compute_input: MoEMlpComputeInput):
         layer = mlp_compute_input.layer
         assert layer is not None
+        if (
+            getattr(layer, "_mtp_w8a8_moe", False)
+            and not mlp_compute_input.need_trans
+            and mlp_compute_input.lora_context is None
+        ):
+            self._lora_routing = None
+            return torch.ops.vllm.qwen4_mtp_w8a8_gmm(
+                mlp_compute_input.hidden_states,
+                layer.w13_weight,
+                layer._mtp_w8a8_w13_scale,
+                mlp_compute_input.group_list,
+                int(mlp_compute_input.group_list_type),
+            )
         w1, _ = self.get_mlp_weights(layer)
         w1 = self._maybe_transpose(w1, mlp_compute_input.need_trans)
         hidden_states = mlp_compute_input.hidden_states
@@ -310,6 +323,18 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     def apply_gmm2(self, mlp_compute_input: MoEMlpComputeInput, hidden_states, act_out_scale):
         layer = mlp_compute_input.layer
         assert layer is not None
+        if (
+            getattr(layer, "_mtp_w8a8_moe", False)
+            and not mlp_compute_input.need_trans
+            and self._lora_routing is None
+        ):
+            return torch.ops.vllm.qwen4_mtp_w8a8_gmm(
+                hidden_states,
+                layer.w2_weight,
+                layer._mtp_w8a8_w2_scale,
+                mlp_compute_input.group_list,
+                int(mlp_compute_input.group_list_type),
+            )
         _, w2 = self.get_mlp_weights(layer)
         w2 = self._maybe_transpose(w2, mlp_compute_input.need_trans)
         w2_bias = layer.w2_bias if self.moe.has_bias else None
