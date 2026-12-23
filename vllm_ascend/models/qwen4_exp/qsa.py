@@ -1947,7 +1947,14 @@ def _build_qsa_indexer_metadata(common_attn_metadata: CommonAttentionMetadata, *
     return qsa_indexer._build_qsa_metadata_torch(common, *buffers, **kwargs)
 
 
-qsa_indexer.build_qsa_metadata = _build_qsa_indexer_metadata
+from vllm_ascend.models.qwen4_exp.opt_config import qsa_metadata_triton as _qsa_metadata_triton_enabled
+
+if _qsa_metadata_triton_enabled():
+    from vllm_ascend.ops.triton.qwen4_exp.qsa_meta import build_qsa_metadata_npu_triton
+
+    qsa_indexer.build_qsa_metadata = build_qsa_metadata_npu_triton
+else:
+    qsa_indexer.build_qsa_metadata = _build_qsa_indexer_metadata
 
 
 class AscendPCPQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):

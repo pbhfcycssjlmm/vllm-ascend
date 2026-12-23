@@ -68,6 +68,18 @@ def _mistral_ssmax(query: torch.Tensor, ssmax: SSMaxInputs) -> torch.Tensor:
     return query * scale
 
 
+def _should_use_gdn_state_v_first(cu_seqlens, chunk_indices) -> bool:
+    """Return True for Stock state_v_first=True, or False when opt-in crossover triggers."""
+    from vllm_ascend.models.qwen4_exp.opt_config import gdn_prefill_vfirst_false
+
+    if not gdn_prefill_vfirst_false():
+        return True
+    # chunk_indices is a flat 1D [seq_id, chunk_id] pair sequence (2 entries per chunk).
+    num_chunks = (len(chunk_indices) // 2) if chunk_indices is not None else 0
+    num_seqs = (len(cu_seqlens) - 1) if cu_seqlens is not None else 0
+    return not (num_chunks >= 8 and num_chunks > 2 * num_seqs)
+
+
 class BaseDeviceAdaptor:
     native_dcp_indexer = False
 
@@ -1105,13 +1117,15 @@ class BaseDeviceAdaptor:
             cu_seqlens = prebuilt_meta.cu_seqlens_kern
             initial_state_kern = initial_state[keep_meta]
 
+        use_vfirst = _should_use_gdn_state_v_first(cu_seqlens, chunk_indices)
+        init_kern = initial_state_kern if use_vfirst else initial_state_kern.transpose(-1, -2).contiguous()
         output, final_state, *_ = fused_fwd(
             q,
             k,
             v,
             g,
             beta,
-            initial_state=initial_state_kern,
+            initial_state=init_kern,
             output_final_state=True,
             chunk_size=64,
             cu_seqlens=cu_seqlens,
@@ -1123,8 +1137,10 @@ class BaseDeviceAdaptor:
             use_beta_sigmoid_in_kernel=False,
             allow_neg_eigval=False,
             disable_recompute=False,
-            state_v_first=True,
+            state_v_first=use_vfirst,
         )
+        if not use_vfirst:
+            final_state = final_state.transpose(-1, -2).contiguous()
         if keep_meta is not None:
             full_final_state = initial_state.clone()
             full_final_state[keep_meta] = final_state
@@ -2318,13 +2334,15 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
         # Preserve the existing chunk64 contract, including preprocessed beta.
         use_exp2 = not use_chunk32
         disable_recompute = not use_chunk32
+        use_vfirst = _should_use_gdn_state_v_first(cu_seqlens, chunk_indices)
+        init_kern = initial_state_kern if use_vfirst else initial_state_kern.transpose(-1, -2).contiguous()
         output, final_state, *_ = fused_fwd(
             q,
             k,
             v,
             g,
             beta,
-            initial_state=initial_state_kern,
+            initial_state=init_kern,
             output_final_state=True,
             chunk_size=chunk_size,
             cu_seqlens=cu_seqlens,
@@ -2336,8 +2354,10 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
             use_beta_sigmoid_in_kernel=use_chunk32,
             allow_neg_eigval=False,
             disable_recompute=disable_recompute,
-            state_v_first=True,
+            state_v_first=use_vfirst,
         )
+        if not use_vfirst:
+            final_state = final_state.transpose(-1, -2).contiguous()
         if keep_meta is not None:
             full_final_state = initial_state.clone()
             full_final_state[keep_meta] = final_state

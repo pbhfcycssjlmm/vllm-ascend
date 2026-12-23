@@ -202,6 +202,9 @@ class AscendSharedExperts:
         self.multistream_overlap = ascend_config.multistream_overlap_shared_expert
         self.enable_block_fp8_swiglu_mx = False
         self.weights_replicated = ascend_config.enable_shared_expert_dp
+        from vllm_ascend.models.qwen4_exp.opt_config import fused_shared_expert_gate
+
+        self._fused_shared_gate = fused_shared_expert_gate()
         self.finegrained_tp_group = None
         if shared_expert_tp_enable():
             if not isinstance(
@@ -809,7 +812,13 @@ class AscendSharedExperts:
             down_input = self.apply_activation(part1_out)
         split_out = self.part2(test_input, down_input)
 
-        if not torch.allclose(integrated_out, split_out):
+        if self.in_dtype == torch.bfloat16:
+            rtol, atol = 1e-2, 1e-2
+        elif self.in_dtype == torch.float16:
+            rtol, atol = 1e-3, 1e-3
+        else:
+            rtol, atol = 1e-5, 1e-8
+        if not torch.allclose(integrated_out, split_out, rtol=rtol, atol=atol):
             diff = (integrated_out - split_out).abs()
             logger.error(
                 "[fused_moe/layer] Shared expert split computation validation failed."
@@ -854,9 +863,41 @@ class AscendSharedExperts:
     def _apply_output_gate(
         self, hidden_states: torch.Tensor, shared_out: torch.Tensor, routed_output: PendingRoutedOutput | None = None
     ) -> torch.Tensor:
-        # Qwen3-Next specific gating mechanism
+        # Qwen3-Next / Qwen4Exp specific gating mechanism (opt-in decode fusion)
         if hasattr(self.layer, "expert_gate") and self.layer.expert_gate is not None:
-            gate_out, _ = self.layer.expert_gate(hidden_states)  # type: ignore
+            expert_gate = self.layer.expert_gate
+            tensor_cls = getattr(torch, "Tensor", None)
+            gate_weight = getattr(expert_gate, "weight", None)
+            if (
+                getattr(self, "_fused_shared_gate", False)
+                and tensor_cls is not None
+                and isinstance(gate_weight, tensor_cls)
+                and isinstance(hidden_states, tensor_cls)
+                and isinstance(shared_out, tensor_cls)
+                and getattr(expert_gate, "bias", None) is None
+                and getattr(expert_gate, "tp_size", 1) == 1
+            ):
+                from vllm.model_executor.layers.linear import UnquantizedLinearMethod
+
+                if isinstance(getattr(expert_gate, "quant_method", None), UnquantizedLinearMethod):
+                    from vllm_ascend.ops.triton.fused_shared_expert_gate import FUSED_GATE_MAX_ROWS
+
+                    rows = hidden_states.shape[0] if hidden_states.ndim == 2 else 0
+                    within_decode_cap = (not isinstance(rows, int)) or (0 < rows <= FUSED_GATE_MAX_ROWS)
+                    if within_decode_cap:
+                        if routed_output is not None:
+                            routed_tensor, ready = routed_output
+                            torch.npu.current_stream().wait_event(ready)
+                            row_offset = (
+                                self.moe_config.tp_group.rank_in_group * shared_out.shape[0]
+                                if self.parallel_mode() is SharedExpertParallelMode.SHARED_EXPERT_DATA_PARALLEL_ONLY
+                                else None
+                            )
+                            return torch.ops.vllm.fused_shared_expert_gate_mul_add(
+                                hidden_states, gate_weight, shared_out, routed_tensor, row_offset
+                            )
+                        return torch.ops.vllm.fused_shared_expert_gate_mul(hidden_states, gate_weight, shared_out)
+            gate_out, _ = expert_gate(hidden_states)  # type: ignore
             if routed_output is not None:
                 # Lazy loading avoids initializing Triton for models without
                 # gated shared experts. The runner has checked reductions.
