@@ -418,6 +418,15 @@ class NPUWorker(GPUWorker):
         return apply_process_metrics_level(level)
 
     def sleep(self, level: int = 1) -> None:
+        from vllm_ascend.models.qwen4_exp.opt_config import level1_nz_sleep
+
+        if level1_nz_sleep():
+            ascend_cfg = get_ascend_config()
+            rl_enabled = bool(getattr(getattr(ascend_cfg, "rl_config", None), "enabled", False))
+            # Fail-Before-Release: reject incompatible NZ sleep BEFORE releasing HBM.
+            if ascend_cfg.weight_nz_mode and (level != 1 or rl_enabled):
+                self._check_nz_disabled()
+            self._last_sleep_level = int(level)
         rl_config = get_ascend_config().rl_config
         if rl_config.enabled and rl_config.sleep_mode_extra_cleanup:
             self.synchronize_device()
@@ -455,7 +464,18 @@ class NPUWorker(GPUWorker):
         # weights are unaffected and only weight-bearing wakes reject NZ.
         wake_weights = tags is None or "weights" in tags
         if wake_weights:
-            self._check_nz_disabled()
+            from vllm_ascend.models.qwen4_exp.opt_config import level1_nz_sleep
+
+            ascend_cfg = get_ascend_config()
+            rl_enabled = bool(getattr(getattr(ascend_cfg, "rl_config", None), "enabled", False))
+            allow_l1_nz_wake = (
+                level1_nz_sleep()
+                and bool(ascend_cfg.weight_nz_mode)
+                and getattr(self, "_last_sleep_level", None) == 1
+                and not rl_enabled
+            )
+            if not allow_l1_nz_wake:
+                self._check_nz_disabled()
         super().wake_up(tags)
         wake_kv = tags is None or "kv_cache" in tags
         clear_null_block = wake_kv and isinstance(self.model_runner, NPUModelRunner)

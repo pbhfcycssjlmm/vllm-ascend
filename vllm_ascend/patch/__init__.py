@@ -45,6 +45,15 @@
 #   Future plan: Remove the wrappers when Core exposes backend extension points
 #                for slot staging and recycled-block invalidation.
 # --------------------------------
+# * worker/patch_mamba_offload_align.py:
+#   Target: vllm.distributed.kv_transfer.kv_connector.v1.offloading.scheduler.OffloadingConnectorScheduler.
+#   Why: With blocks_per_chunk > 1 and sparse Mamba retention, non-chunk-aligned prompts
+#        drop their Turn-1 Mamba checkpoint during full-chunk offload.
+#   How: Strictly opt-in (VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN=1, default OFF); pins
+#        round_down(num_prompt_tokens - 1, _mamba_align_size) on cold Turn-1 requests.
+#   Related PR: https://github.com/vllm-project/vllm/pull/58413
+#   Future plan: Remove once upstream aligns Turn-1 Mamba boundaries across full-chunk paths.
+# --------------------------------
 # * platform/patch_replayssm_config.py:
 #   Target: VllmConfig.validate_mamba_cached_kernel and its Pydantic validator.
 #   Why: Ascend's GLM and Kimi KDA RecoverSSM paths have platform-specific

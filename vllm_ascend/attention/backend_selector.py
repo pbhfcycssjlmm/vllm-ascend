@@ -327,6 +327,21 @@ def _select_attn_backend_cls(attn_selector_config) -> str:
     if _validate_flash_attn_npu_3(backend_key, attn_selector_config):
         return "vllm_ascend.attention.flash_attention_v3.AscendFlashAttentionBackend"
 
+    from vllm_ascend.models.qwen4_exp.opt_config import force_fa3
+
+    if (
+        backend_key == (False, False, False)
+        and force_fa3()
+        and not attn_selector_config.use_pcp
+        and getattr(attn_selector_config, "kv_cache_dtype", "auto") in (None, "", "auto", "float16", "bfloat16")
+        and util.find_spec("flash_attn_npu_3") is not None
+    ):
+        logger.info(
+            "[VLLM_ASCEND_FORCE_FA3] Routing dense GQA to "
+            "vllm_ascend.attention.flash_attention_v3.AscendFlashAttentionBackend"
+        )
+        return "vllm_ascend.attention.flash_attention_v3.AscendFlashAttentionBackend"
+
     backend_map = {
         (True, False, False): "vllm_ascend.attention.mla_v1.AscendMLABackend",
         (False, False, False): "vllm_ascend.attention.attention_v1.AscendAttentionBackend",
