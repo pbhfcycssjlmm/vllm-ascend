@@ -1,0 +1,384 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Ascend project
+"""Unified opt-in feature registry for Qwen4-35B-A3B on Atlas A3 and Atlas A5.
+
+Every optimization in this registry is strictly opt-in (default OFF) so Stock
+behavior and ``torch_compile_cache`` hashes remain 100% unchanged when no
+opt-in flag is set. Canonical ``VLLM_ASCEND_*`` environment variables take
+precedence while preserving transparent backward-compatible aliases for
+existing launch commands.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+import os
+from typing import Literal
+
+FeatureKind = Literal["bool", "int", "str", "cli"]
+FeatureDomain = Literal["kernels", "speculative_mtp", "tiered_kv_offload", "elastic_pd_lifecycle"]
+
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+DEFAULT_HC_DECOMPOSED_MAX_ROWS = 256
+
+
+@dataclass(frozen=True)
+class OptFeatureSpec:
+    """Metadata describing a single opt-in Qwen4-35B-A3B optimization."""
+
+    key: str
+    domain: FeatureDomain
+    canonical_env: str
+    aliases: tuple[str, ...] = ()
+    kind: FeatureKind = "bool"
+    default: bool | int | str = False
+    affects_compile: bool = False
+    description: str = ""
+
+
+FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
+    "gdn_prefill_vfirst_false": OptFeatureSpec(
+        key="gdn_prefill_vfirst_false",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE",
+        aliases=("O27F_GDN_PREFILL_VFIRST_FALSE",),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Boundary-only transpose with state_v_first=False for FLA GDN prefill.",
+    ),
+    "fused_shared_expert_gate": OptFeatureSpec(
+        key="fused_shared_expert_gate",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_FUSED_SHARED_GATE",
+        aliases=("O29A_FUSED_SHARED_GATE",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Ascend-Triton fused decode shared-expert output gate for M<=128.",
+    ),
+    "qsa_metadata_triton": OptFeatureSpec(
+        key="qsa_metadata_triton",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_QSA_META_TRITON",
+        aliases=("O28_QSA_META_TRITON",),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Ascend-native Triton QSA metadata preparation.",
+    ),
+    "hc_decomposed_max_rows": OptFeatureSpec(
+        key="hc_decomposed_max_rows",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS",
+        aliases=(),
+        kind="int",
+        default=0,
+        affects_compile=True,
+        description="Dynamic TextGR FRACTAL_NZ decomposed Triton max-row threshold (e.g. 1024 on A5).",
+    ),
+    "hc_decomposed_aclgraph": OptFeatureSpec(
+        key="hc_decomposed_aclgraph",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH",
+        aliases=("O36_HC_DECOMPOSED_ACLGRAPH",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Runtime custom-op dispatch for TextGR FRACTAL_NZ under torch.compile + ACLGraph.",
+    ),
+    "mtp_buf_outside_compile": OptFeatureSpec(
+        key="mtp_buf_outside_compile",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE",
+        aliases=("O27E_MTP_BUF_OUTSIDE_COMPILE",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Defer MTP multi-hidden slice copy outside torch.compile.",
+    ),
+    "mtp_w8a8_lm_head": OptFeatureSpec(
+        key="mtp_w8a8_lm_head",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_MTP_W8A8_LM_HEAD",
+        aliases=("O30A_MTP_LMHEAD_W8A8_NZ",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Lossless draft-only W8A8 FRACTAL_NZ MTP lm_head (target BF16 verifier untouched).",
+    ),
+    "mtp_w8a8_moe": OptFeatureSpec(
+        key="mtp_w8a8_moe",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_MTP_W8A8_MOE",
+        aliases=("O30B_MTP_MOE_W8A8_NZ",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Lossless draft-only W8A8 FRACTAL_NZ MTP routed MoE experts.",
+    ),
+    "prefill_mtp_attn_only": OptFeatureSpec(
+        key="prefill_mtp_attn_only",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY",
+        aliases=("O31_PREFILL_MTP_ATTN_ONLY",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Pure kv_producer MTP attention-only early exit and dead MLP weight pruning.",
+    ),
+    "prefill_mtp_kv_only": OptFeatureSpec(
+        key="prefill_mtp_kv_only",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_PREFILL_MTP_KV_ONLY",
+        aliases=("O31_V2_KV_ONLY",),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Extend pure kv_producer MTP pruning to skip QSA top-k/attention and o_proj.",
+    ),
+    "mtp_trunc_vocab_map": OptFeatureSpec(
+        key="mtp_trunc_vocab_map",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_MTP_TRUNC_VOCAB_MAP",
+        aliases=("O34_MTP_TRUNC_VOCAB_MAP",),
+        kind="str",
+        default="",
+        affects_compile=True,
+        description="Path to domain-calibrated 256-aligned truncated draft vocab map JSON.",
+    ),
+    "hybrid_l2_offload": OptFeatureSpec(
+        key="hybrid_l2_offload",
+        domain="tiered_kv_offload",
+        canonical_env="CLI:--kv-transfer-config OffloadingConnector",
+        aliases=(),
+        kind="cli",
+        default=False,
+        affects_compile=False,
+        description="3-in-1 hybrid QSA+GDN coalesced 1-DMA native Host DRAM L2 KV offload.",
+    ),
+    "pinned_slab_pack": OptFeatureSpec(
+        key="pinned_slab_pack",
+        domain="tiered_kv_offload",
+        canonical_env="VLLM_ASCEND_PINNED_SLAB_PACK",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Binary pow2 FFD pinned slab packing (primary: kv_connector_extra_config.pack_pinned_slabs).",
+    ),
+    "mamba_offload_replay_align": OptFeatureSpec(
+        key="mamba_offload_replay_align",
+        domain="tiered_kv_offload",
+        canonical_env="VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Align Turn-1 Mamba offload replay boundary when blocks_per_chunk > 1.",
+    ),
+    "mooncake_kv_both": OptFeatureSpec(
+        key="mooncake_kv_both",
+        domain="elastic_pd_lifecycle",
+        canonical_env="VLLM_ASCEND_MOONCAKE_KV_BOTH",
+        aliases=("O35_MOONCAKE_KV_BOTH",),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Elastic kv_role=kv_both support on MooncakePullConnector.",
+    ),
+    "level1_nz_sleep": OptFeatureSpec(
+        key="level1_nz_sleep",
+        domain="elastic_pd_lifecycle",
+        canonical_env="VLLM_ASCEND_LEVEL1_NZ_SLEEP",
+        aliases=("GLC_LEVEL1_NZ_SLEEP_ENABLE",),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Fail-Before-Release pure-inference level=1 FRACTAL_NZ sleep/wake.",
+    ),
+    "force_fa3": OptFeatureSpec(
+        key="force_fa3",
+        domain="elastic_pd_lifecycle",
+        canonical_env="VLLM_ASCEND_FORCE_FA3",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Opt-in dense GQA flash_attn_npu_3 selector override.",
+    ),
+}
+
+
+
+def _raw_env_value(
+    canonical: str,
+    aliases: tuple[str, ...] = (),
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    source = os.environ if env is None else env
+    if canonical in source:
+        return source[canonical]
+    for alias in aliases:
+        if alias in source:
+            return source[alias]
+    return None
+
+
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in _TRUE_VALUES
+
+
+def _parse_nonneg_int(raw: str | None, default: int = 0) -> int:
+    if raw is None:
+        return default
+    stripped = raw.strip()
+    if not stripped:
+        return default
+    try:
+        value = int(stripped)
+    except ValueError:
+        return default
+    return max(value, 0)
+
+
+def get_feature_value(key: str, env: Mapping[str, str] | None = None) -> bool | int | str:
+    """Resolve the current value of a registered opt-in feature."""
+    spec = FEATURE_REGISTRY[key]
+    if spec.kind == "cli":
+        return False
+    raw = _raw_env_value(spec.canonical_env, spec.aliases, env=env)
+    if spec.kind == "bool":
+        return _parse_bool(raw, default=bool(spec.default))
+    if spec.kind == "int":
+        return _parse_nonneg_int(raw, default=int(spec.default))
+    if raw is None:
+        return str(spec.default)
+    return raw.strip()
+
+
+def is_enabled(key: str, env: Mapping[str, str] | None = None) -> bool:
+    """Return True when a registered feature is explicitly enabled."""
+    val = get_feature_value(key, env=env)
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int):
+        return val > 0
+    return bool(val)
+
+
+def gdn_prefill_vfirst_false(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("gdn_prefill_vfirst_false", env=env))
+
+
+def fused_shared_expert_gate(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("fused_shared_expert_gate", env=env))
+
+
+def qsa_metadata_triton(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("qsa_metadata_triton", env=env))
+
+
+def hc_decomposed_max_rows(env: Mapping[str, str] | None = None) -> int:
+    """Effective TextGR FRACTAL_NZ row threshold (defaults to stock 256 when unset)."""
+    spec = FEATURE_REGISTRY["hc_decomposed_max_rows"]
+    raw = _raw_env_value(spec.canonical_env, spec.aliases, env=env)
+    if raw is not None:
+        return _parse_nonneg_int(raw, default=DEFAULT_HC_DECOMPOSED_MAX_ROWS)
+    return DEFAULT_HC_DECOMPOSED_MAX_ROWS
+
+
+def hc_decomposed_aclgraph(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("hc_decomposed_aclgraph", env=env))
+
+
+def hc_decomposed_enabled(env: Mapping[str, str] | None = None) -> bool:
+    return hc_decomposed_max_rows(env=env) > 0
+
+
+def hc_decomposed_force_small_batch(env: Mapping[str, str] | None = None) -> bool:
+    raw = _raw_env_value(
+        "VLLM_ASCEND_HC_DECOMPOSED_FORCE_SMALL_BATCH",
+        ("O36_HC_DECOMPOSED_FORCE_SMALL_BATCH",),
+        env=env,
+    )
+    return _parse_bool(raw, default=False)
+
+
+def mtp_buf_outside_compile(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("mtp_buf_outside_compile", env=env))
+
+
+def mtp_trunc_vocab_map(env: Mapping[str, str] | None = None) -> str:
+    return str(get_feature_value("mtp_trunc_vocab_map", env=env))
+
+
+def mtp_w8a8_lm_head(env: Mapping[str, str] | None = None) -> bool:
+    """Draft-only W8A8 FRACTAL_NZ lm_head (yields automatically to truncated vocab map)."""
+    if mtp_trunc_vocab_map(env=env):
+        return False
+    return bool(get_feature_value("mtp_w8a8_lm_head", env=env))
+
+
+def mtp_w8a8_moe(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("mtp_w8a8_moe", env=env))
+
+
+def prefill_mtp_attn_only(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("prefill_mtp_attn_only", env=env))
+
+
+def prefill_mtp_kv_only(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("prefill_mtp_kv_only", env=env))
+
+
+def prefill_mtp_allow_non_producer(env: Mapping[str, str] | None = None) -> bool:
+    raw = _raw_env_value(
+        "VLLM_ASCEND_PREFILL_MTP_ALLOW_NON_PRODUCER",
+        ("O31_ALLOW_NON_PRODUCER",),
+        env=env,
+    )
+    return _parse_bool(raw, default=False)
+
+
+def pinned_slab_pack_env(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("pinned_slab_pack", env=env))
+
+
+def mamba_offload_replay_align(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("mamba_offload_replay_align", env=env))
+
+
+def mooncake_kv_both(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("mooncake_kv_both", env=env))
+
+
+def level1_nz_sleep(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("level1_nz_sleep", env=env))
+
+
+def force_fa3(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("force_fa3", env=env))
+
+
+def active_compile_factors(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return active graph-affecting opt-in flags for torch_compile_cache isolation.
+
+    Returns an empty dict when all opt-in flags are OFF so Stock compile cache
+    hashes remain 100% untouched across both Atlas A3 and Atlas A5.
+    """
+    factors: dict[str, str] = {}
+    for key, spec in FEATURE_REGISTRY.items():
+        if not spec.affects_compile:
+            continue
+        val = get_feature_value(key, env=env)
+        if spec.kind == "bool" and val:
+            factors[key] = "1"
+        elif spec.kind == "int" and isinstance(val, int) and val > 0:
+            factors[key] = str(val)
+        elif spec.kind == "str" and isinstance(val, str) and val:
+            factors[key] = val
+    return factors

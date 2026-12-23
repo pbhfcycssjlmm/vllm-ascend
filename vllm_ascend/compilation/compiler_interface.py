@@ -251,12 +251,17 @@ class AscendCompiler(CompilerInterface):
         self.vllm_config = vllm_config
         ascend_compilation_config = get_ascend_config().ascend_compilation_config
 
+        from vllm_ascend.models.qwen4_exp.opt_config import active_compile_factors
+
         factors = {
             "torch_npu_version": torch_npu.__version__,
             "enable_npugraph_ex": ascend_compilation_config.enable_npugraph_ex,
             "enable_static_kernel": ascend_compilation_config.enable_static_kernel,
             "enable_super_kernel": ascend_compilation_config.enable_super_kernel,
         }
+        qwen4_opt_factors = active_compile_factors()
+        if qwen4_opt_factors:
+            factors["qwen4_opt_features"] = qwen4_opt_factors
         logger.info("AscendCompiler hash factors: %s", factors)
         return factors
 

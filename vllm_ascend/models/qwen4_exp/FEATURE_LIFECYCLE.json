@@ -1,0 +1,180 @@
+{
+  "schema_version": "2.0",
+  "hardware_targets": [
+    "Ascend 910C (Atlas A3)",
+    "Ascend 950DT (Atlas A5)"
+  ],
+  "policy": "Every opt-in optimization in vllm_ascend/models/qwen4_exp/opt_config.py MUST stay default-OFF, map 1:1 to an entry in this manifest with an upstream PR or prior-art replacement, and define an explicit sunset condition.",
+  "features": {
+    "gdn_prefill_vfirst_false": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE",
+      "legacy_aliases": ["O27F_GDN_PREFILL_VFIRST_FALSE"],
+      "serving_value": "Boundary-only GDN prefill transpose with state_v_first=False under chunk crossover guard (cuts 16K cold prefill TTFT P50 by -31.9% on A5).",
+      "upstream_pr": "vllm-project/vllm-ascend#26755",
+      "upstream_replacement": "vllm-project/vllm-ascend#26755",
+      "sunset_condition": "Remove opt-in gate once vllm-ascend#26755 lands in the base release.",
+      "status": "approved_upstream_pending_merge"
+    },
+    "fused_shared_expert_gate": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_FUSED_SHARED_GATE",
+      "legacy_aliases": ["O29A_FUSED_SHARED_GATE"],
+      "serving_value": "Ascend-Triton fused decode shared-expert output gate projection + sigmoid + mul (+ routed add) for M<=128 with dtype-aware BF16 validate_consistency tolerance.",
+      "upstream_pr": "vllm-project/vllm-ascend#27404",
+      "upstream_replacement": "vllm-project/vllm-ascend#27404",
+      "sunset_condition": "Remove opt-in wrapper once vllm-ascend#27404 lands in the base release.",
+      "status": "active_upstream_pr"
+    },
+    "qsa_metadata_triton": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_QSA_META_TRITON",
+      "legacy_aliases": ["O28_QSA_META_TRITON"],
+      "serving_value": "Ascend-native Triton QSA metadata preparation with do_not_specialize eliminating host sync overhead.",
+      "upstream_pr": "upstream_vllm_ascend_qsa_metadata_triton",
+      "upstream_replacement": "Native Ascend Triton build_qsa_metadata in qsa.py",
+      "sunset_condition": "Remove opt-in gate once upstream enables Triton QSA metadata by default.",
+      "status": "active_optin_certified"
+    },
+    "hc_decomposed_max_rows": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS",
+      "legacy_aliases": [],
+      "serving_value": "Dynamic TextGR FRACTAL_NZ decomposed Triton row threshold (256 default on A3; 1024 sweet spot on A5, avoiding -6%..-20% prefill regression at 16384).",
+      "upstream_pr": "vllm-project/vllm-ascend#26670",
+      "upstream_replacement": "vllm-project/vllm-ascend#26670 + #27242",
+      "sunset_condition": "Retire env override once hardware profiles carry per-arch TextGR NZ row thresholds.",
+      "status": "certified_lossless_mme"
+    },
+    "hc_decomposed_aclgraph": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH",
+      "legacy_aliases": ["O36_HC_DECOMPOSED_ACLGRAPH"],
+      "serving_value": "Opaque custom-op runtime dispatch preventing TorchDynamo from folding away TextGR FRACTAL_NZ decomposition during FULL_DECODE_ONLY ACLGraph capture.",
+      "upstream_pr": "vllm-project/vllm-ascend#27242",
+      "upstream_replacement": "vllm-project/vllm-ascend#27242",
+      "sunset_condition": "Remove opt-in gate once vllm-ascend#27242 merges into base release.",
+      "status": "approved_upstream_pending_merge"
+    },
+    "mtp_buf_outside_compile": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE",
+      "legacy_aliases": ["O27E_MTP_BUF_OUTSIDE_COMPILE"],
+      "serving_value": "Eliminates AOTAutograd full-buffer slice_scatter + copy_ epilogue for Qwen4Exp MTP hidden buffer.",
+      "upstream_pr": "vllm-project/vllm-ascend#27239",
+      "upstream_replacement": "vllm-project/vllm#73162 + vllm-project/vllm-ascend#27239",
+      "sunset_condition": "Delete once base image includes vllm#73162 or vllm-ascend#27239.",
+      "status": "deprecated_pending_upstream_upgrade"
+    },
+    "mtp_w8a8_lm_head": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_MTP_W8A8_LM_HEAD",
+      "legacy_aliases": ["O30A_MTP_LMHEAD_W8A8_NZ"],
+      "serving_value": "Mathematically lossless draft-only W8A8 FRACTAL_NZ MTP lm_head (target BF16 verifier untouched).",
+      "upstream_pr": "vllm-project/vllm-ascend#21668",
+      "upstream_replacement": "vllm-project/vllm#67908 + vllm-project/vllm-ascend#21668",
+      "sunset_condition": "Replace with native --speculative-config draft_lm_head_quantization once available in base release.",
+      "status": "deprecated_pending_upstream_upgrade"
+    },
+    "mtp_w8a8_moe": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_MTP_W8A8_MOE",
+      "legacy_aliases": ["O30B_MTP_MOE_W8A8_NZ"],
+      "serving_value": "Draft-only W8A8 FRACTAL_NZ quantization for unquantized BF16 MTP routed MoE experts (~804 MB HBM freed per die when enable_npugraph_ex=False).",
+      "upstream_pr": "draft_only_online_w8a8_moe",
+      "upstream_replacement": "Framework draft-only online W8A8 MoE quantization",
+      "sunset_condition": "Delete once upstream supports draft-only online W8A8 MoE quantization.",
+      "status": "certified_optin_capacity_asset"
+    },
+    "prefill_mtp_attn_only": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY",
+      "legacy_aliases": ["O31_PREFILL_MTP_ATTN_ONLY"],
+      "serving_value": "Pure kv_producer (Prefill) MTP attention-only early exit and dead MLP pruning releasing HBM to KV cache (strictly refused on kv_consumer and kv_both).",
+      "upstream_pr": "vllm-project/vllm#76705",
+      "upstream_replacement": "vllm-project/vllm#76705",
+      "sunset_condition": "Delete once upstream generic kv_producer MTP pruning (vllm#76705) lands in base release.",
+      "status": "certified_pd_prefill_optin"
+    },
+    "prefill_mtp_kv_only": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_PREFILL_MTP_KV_ONLY",
+      "legacy_aliases": ["O31_V2_KV_ONLY"],
+      "serving_value": "Extends pure kv_producer MTP pruning to skip QSA top-k/attention and prune o_proj while saving MTP KV cache intact.",
+      "upstream_pr": "vllm-project/vllm#76705",
+      "upstream_replacement": "vllm-project/vllm#76705",
+      "sunset_condition": "Delete once upstream generic kv_producer MTP pruning (vllm#76705) lands in base release.",
+      "status": "certified_pd_prefill_optin"
+    },
+    "mtp_trunc_vocab_map": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_MTP_TRUNC_VOCAB_MAP",
+      "legacy_aliases": ["O34_MTP_TRUNC_VOCAB_MAP"],
+      "serving_value": "Domain-calibrated 256-aligned truncated draft vocab W8A8 FRACTAL_NZ local-argmax lm_head (target BF16 verifier untouched).",
+      "upstream_pr": "vllm-project/vllm-ascend#26964",
+      "upstream_replacement": "vllm-project/vllm-ascend#26964 + native draft vocab pruning",
+      "sunset_condition": "Delete once upstream vLLM/vLLM-Ascend supports native truncated draft vocab maps.",
+      "status": "active_optin_domain_preset"
+    },
+    "hybrid_l2_offload": {
+      "domain": "tiered_kv_offload",
+      "canonical_env": "CLI:--kv-transfer-config OffloadingConnector",
+      "legacy_aliases": [],
+      "serving_value": "3-in-1 hybrid QSA+GDN coalesced 1-DMA native Host DRAM L2 KV offload (QSA_COMPRESSED stride, interleaved K/V coalescing, tuple+list Mamba anchors).",
+      "upstream_pr": "vllm-project/vllm-ascend#24611 + #24366",
+      "upstream_replacement": "vllm-project/vllm-ascend#24611 + #24366 + MambaSpec list/tuple support",
+      "sunset_condition": "Retire local delta once #24611 and #24366 merge into base release.",
+      "status": "certified_l2_optin"
+    },
+    "pinned_slab_pack": {
+      "domain": "tiered_kv_offload",
+      "canonical_env": "VLLM_ASCEND_PINNED_SLAB_PACK",
+      "legacy_aliases": [],
+      "serving_value": "Binary pow2 FFD pinned slab packing eliminating 1.93x-2.63x CachingHostAllocator bloat (primary config: kv_connector_extra_config.pack_pinned_slabs=true).",
+      "upstream_pr": "vllm-project/vllm-ascend#27820",
+      "upstream_replacement": "vllm-project/vllm-ascend#27820",
+      "sunset_condition": "Remove legacy env fallback once all deployments adopt kv_connector_extra_config.pack_pinned_slabs after #27820 merges.",
+      "status": "active_upstream_pr"
+    },
+    "mamba_offload_replay_align": {
+      "domain": "tiered_kv_offload",
+      "canonical_env": "VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN",
+      "legacy_aliases": [],
+      "serving_value": "Fixes Turn-1 Mamba checkpoint drop for non-chunk-aligned prompt lengths when blocks_per_chunk > 1 (prior art: vllm-project/vllm#58413).",
+      "upstream_pr": "vllm-project/vllm#58413",
+      "upstream_replacement": "vllm-project/vllm#58413 + full-chunk Turn-1 Mamba offload alignment",
+      "sunset_condition": "Delete worker/platform patch once upstream vLLM fixes blocks_per_chunk > 1 Mamba alignment across both partial-tail and full-chunk paths.",
+      "status": "certified_l2_optin"
+    },
+    "mooncake_kv_both": {
+      "domain": "elastic_pd_lifecycle",
+      "canonical_env": "VLLM_ASCEND_MOONCAKE_KV_BOTH",
+      "legacy_aliases": ["O35_MOONCAKE_KV_BOTH"],
+      "serving_value": "Opt-in MooncakePullConnector kv_role=kv_both support for zero-restart elastic P<->D role rebinding (fails closed on Push and invalid roles).",
+      "upstream_pr": "vllm-project/vllm-ascend#27719",
+      "upstream_replacement": "vllm-project/vllm-ascend#27719",
+      "sunset_condition": "Remove opt-in env gate once vllm-ascend#27719 merges and enables kv_both natively on Pull.",
+      "status": "active_upstream_pr"
+    },
+    "level1_nz_sleep": {
+      "domain": "elastic_pd_lifecycle",
+      "canonical_env": "VLLM_ASCEND_LEVEL1_NZ_SLEEP",
+      "legacy_aliases": ["GLC_LEVEL1_NZ_SLEEP_ENABLE"],
+      "serving_value": "Fail-Before-Release FRACTAL_NZ sleep check and pure-inference level=1 raw-byte sleep/wake resume (RL and level=2 remain strictly guarded).",
+      "upstream_pr": "vllm-project/vllm-ascend#22572 + #26538",
+      "upstream_replacement": "vllm-project/vllm-ascend#22572 + #26538",
+      "sunset_condition": "Remove opt-in hook once upstream NPUWorker sleep/wake supports Fail-Before-Release and pure-inference level=1 NZ resume.",
+      "status": "active_optin_certified"
+    },
+    "force_fa3": {
+      "domain": "elastic_pd_lifecycle",
+      "canonical_env": "VLLM_ASCEND_FORCE_FA3",
+      "legacy_aliases": [],
+      "serving_value": "Opt-in dense GQA flash_attn_npu_3 backend override for standalone/MTP Qwen4 evaluation (never touches MLA/SFA/QSA/PCP or quantized KV).",
+      "upstream_pr": "platform_qwen4_fa3_optin",
+      "upstream_replacement": "Upstream platform.py standalone Qwen4/Qwen3 FA3 routing",
+      "sunset_condition": "Delete once upstream platform.py enables FA3 routing for standalone/MTP Qwen4Exp.",
+      "status": "active_optin_eval"
+    }
+  }
+}
