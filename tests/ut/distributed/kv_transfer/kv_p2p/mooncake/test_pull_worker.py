@@ -1786,7 +1786,7 @@ def test_worker_run_marks_only_failed_requests_and_finishes_the_batch(
         side_effect=RuntimeError("metadata unavailable") if batch_error else None,
     )
 
-    def submit_group(_engine, _metadata, group, *_args):
+    def submit_group(_engine, _metadata, group, *_args, **_kwargs):
         futures = {}
         for request_id in group:
             future: Future[None] = Future()
@@ -3202,7 +3202,7 @@ def test_pull_fallback_drains_before_finish_and_keeps_other_engines(mode, monkey
     healthy.set_result(None)
     thread._get_remote_metadata = MagicMock()
     thread._submit_transfer_group = MagicMock(
-        side_effect=lambda _engine, _metadata, requests, *_args: (
+        side_effect=lambda _engine, _metadata, requests, *_args, **_kwargs: (
             {pending if request_id == "bad" else healthy: (0, 0, 0, {request_id}) for request_id in requests},
             None,
         )
