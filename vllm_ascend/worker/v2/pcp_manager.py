@@ -685,11 +685,7 @@ class AscendPCPManager(PCPManager):
         input_buffers.is_padding[:num_staged_tokens].copy_(local_batch.is_padding[:num_staged_tokens])
         return input_buffers, local_batch.is_padding
 
-    def restore_draft_prefill(
-        self,
-        last_hidden_states: torch.Tensor,
-        hidden_states: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def _restore_staged_draft_inputs(self) -> None:
         staged = self._staged_draft_inputs
         if staged is not None:
             self._staged_draft_inputs = None
@@ -697,6 +693,17 @@ class AscendPCPManager(PCPManager):
             input_buffers.input_ids[:num_tokens].copy_(self._draft_input_ids_stash[:num_tokens])
             input_buffers.positions[:num_tokens].copy_(self._draft_positions_stash[:num_tokens])
             input_buffers.is_padding[:num_tokens].copy_(self._draft_is_padding_stash[:num_tokens])
+
+    def clear_draft_prefill(self) -> None:
+        self._restore_staged_draft_inputs()
+        self.draft_prefill_batch = None
+
+    def restore_draft_prefill(
+        self,
+        last_hidden_states: torch.Tensor,
+        hidden_states: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self._restore_staged_draft_inputs()
         return super().restore_draft_prefill(last_hidden_states, hidden_states)
 
     # TODO(vllm-project/vllm#65643): Once all supported vLLM versions mark
