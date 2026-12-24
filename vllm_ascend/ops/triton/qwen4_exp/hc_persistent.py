@@ -74,10 +74,23 @@ def can_use_hc_persistent_gate_mix(x: torch.Tensor, gate: torch.Tensor, hc_count
 
 @triton.jit
 def _hc_combine_final_norm_persistent_kernel(
-    res_ptr, blk_ptr, inj_ptr, w_ptr, comb_ptr, norm_ptr,
-    rows, s_res, s_blk, s_inj, s_comb, s_norm,
-    GROUP_DIM: tl.constexpr, NUM_PROGS: tl.constexpr,
-    HAS_INJECTION: tl.constexpr, WEIGHT_SHARED: tl.constexpr, EPS: tl.constexpr,
+    res_ptr,
+    blk_ptr,
+    inj_ptr,
+    w_ptr,
+    comb_ptr,
+    norm_ptr,
+    rows,
+    s_res,
+    s_blk,
+    s_inj,
+    s_comb,
+    s_norm,
+    GROUP_DIM: tl.constexpr,
+    NUM_PROGS: tl.constexpr,
+    HAS_INJECTION: tl.constexpr,
+    WEIGHT_SHARED: tl.constexpr,
+    EPS: tl.constexpr,
 ) -> None:
     pid = tl.program_id(0).to(tl.int64)
     per = (rows + NUM_PROGS - 1) // NUM_PROGS
@@ -110,9 +123,16 @@ def _hc_combine_final_norm_persistent_kernel(
 
 @triton.jit
 def _grouped_gemma_rmsnorm_persistent_kernel(
-    x_ptr, w_ptr, out_ptr, rows, s_x, s_out,
-    GROUP_DIM: tl.constexpr, NUM_PROGS: tl.constexpr,
-    WEIGHT_SHARED: tl.constexpr, EPS: tl.constexpr,
+    x_ptr,
+    w_ptr,
+    out_ptr,
+    rows,
+    s_x,
+    s_out,
+    GROUP_DIM: tl.constexpr,
+    NUM_PROGS: tl.constexpr,
+    WEIGHT_SHARED: tl.constexpr,
+    EPS: tl.constexpr,
 ) -> None:
     pid = tl.program_id(0).to(tl.int64)
     per = (rows + NUM_PROGS - 1) // NUM_PROGS
@@ -137,9 +157,16 @@ def _grouped_gemma_rmsnorm_persistent_kernel(
 
 @triton.jit
 def _hc_down_silu_inject_persistent_kernel(
-    down_ptr, act_ptr, inj_ptr, rows, s_d,
-    LOWRANK: tl.constexpr, HC_COUNT: tl.constexpr,
-    ROWS_STEP: tl.constexpr, NUM_PROGS: tl.constexpr, HC_BLOCK: tl.constexpr,
+    down_ptr,
+    act_ptr,
+    inj_ptr,
+    rows,
+    s_d,
+    LOWRANK: tl.constexpr,
+    HC_COUNT: tl.constexpr,
+    ROWS_STEP: tl.constexpr,
+    NUM_PROGS: tl.constexpr,
+    HC_BLOCK: tl.constexpr,
 ) -> None:
     pid = tl.program_id(0).to(tl.int64)
     total_tiles = (rows + ROWS_STEP - 1) // ROWS_STEP
@@ -164,8 +191,15 @@ def _hc_down_silu_inject_persistent_kernel(
 
 @triton.jit
 def _hc_gate_mix_persistent_kernel(
-    x_ptr, gate_ptr, out_ptr, rows, s_x, s_g, s_o,
-    GROUP_DIM: tl.constexpr, NUM_PROGS: tl.constexpr,
+    x_ptr,
+    gate_ptr,
+    out_ptr,
+    rows,
+    s_x,
+    s_g,
+    s_o,
+    GROUP_DIM: tl.constexpr,
+    NUM_PROGS: tl.constexpr,
 ) -> None:
     pid = tl.program_id(0).to(tl.int64)
     per = (rows + NUM_PROGS - 1) // NUM_PROGS
@@ -200,15 +234,24 @@ def hc_combine_final_norm_persistent(
     combined = residual.new_empty(residual.shape)
     normalized = residual.new_empty(residual.shape)
     _hc_combine_final_norm_persistent_kernel[(npg,)](
-        residual, block_output, residual if injection is None else injection,
-        norm_weight, combined, normalized, rows,
-        residual.stride(0), block_output.stride(0),
+        residual,
+        block_output,
+        residual if injection is None else injection,
+        norm_weight,
+        combined,
+        normalized,
+        rows,
+        residual.stride(0),
+        block_output.stride(0),
         0 if injection is None else injection.stride(0),
-        combined.stride(0), normalized.stride(0),
-        GROUP_DIM=group_dim, NUM_PROGS=npg,
+        combined.stride(0),
+        normalized.stride(0),
+        GROUP_DIM=group_dim,
+        NUM_PROGS=npg,
         HAS_INJECTION=injection is not None,
         WEIGHT_SHARED=int(norm_weight.numel()) == group_dim,
-        EPS=float(eps), enable_fp_fusion=False,
+        EPS=float(eps),
+        enable_fp_fusion=False,
     )
     return combined, normalized
 
@@ -221,10 +264,17 @@ def grouped_gemma_rmsnorm_persistent(
     npg = _persistent_progs(rows)
     out = x.new_empty(x.shape)
     _grouped_gemma_rmsnorm_persistent_kernel[(npg,)](
-        x, weight, out, rows, x.stride(0), out.stride(0),
-        GROUP_DIM=group_dim, NUM_PROGS=npg,
+        x,
+        weight,
+        out,
+        rows,
+        x.stride(0),
+        out.stride(0),
+        GROUP_DIM=group_dim,
+        NUM_PROGS=npg,
         WEIGHT_SHARED=int(weight.numel()) == group_dim,
-        EPS=float(eps), enable_fp_fusion=False,
+        EPS=float(eps),
+        enable_fp_fusion=False,
     )
     return out
 
@@ -239,9 +289,15 @@ def hc_down_silu_inject_persistent(
     act = down.new_empty((rows, lowrank))
     inj = down.new_empty((rows, hc_count))
     _hc_down_silu_inject_persistent_kernel[(npg,)](
-        down, act, inj, rows, down.stride(0),
-        LOWRANK=lowrank, HC_COUNT=hc_count,
-        ROWS_STEP=step, NUM_PROGS=npg,
+        down,
+        act,
+        inj,
+        rows,
+        down.stride(0),
+        LOWRANK=lowrank,
+        HC_COUNT=hc_count,
+        ROWS_STEP=step,
+        NUM_PROGS=npg,
         HC_BLOCK=max(4, triton.next_power_of_2(hc_count)),
     )
     return act, inj
@@ -253,7 +309,14 @@ def hc_gate_mix_persistent(x: torch.Tensor, gate: torch.Tensor, hc_count: int) -
     npg = _persistent_progs(rows)
     out = x.new_empty((rows, group_dim))
     _hc_gate_mix_persistent_kernel[(npg,)](
-        x, gate, out, rows, x.stride(0), gate.stride(0), out.stride(0),
-        GROUP_DIM=group_dim, NUM_PROGS=npg,
+        x,
+        gate,
+        out,
+        rows,
+        x.stride(0),
+        gate.stride(0),
+        out.stride(0),
+        GROUP_DIM=group_dim,
+        NUM_PROGS=npg,
     )
     return out
