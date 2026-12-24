@@ -52,6 +52,7 @@ from vllm_ascend.utils import vllm_version_is
 
 from . import ple_embedding  # noqa: F401 - register the OOT host embedding before model construction
 from .hc_fused import AscendTextGatedResidual, prepare_model_textgr_weights
+from .mtp_opt import MtpUnpackForwardMixin
 from .ple import AscendPCPPLELayer, AscendPLELayer, patch_upstream_ple_short_conv
 from .ple_embedding import ExternalPLEWeightsMixin, shared_ple_config
 from .topk_buffer import share_target_topk_buffers
@@ -399,7 +400,9 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel, EagleModelMixin):
 upstream_model.Qwen4ExpModel = AscendQwen4ExpModel
 
 
-class AscendQwen4ExpForCausalLM(ExternalPLEWeightsMixin, upstream_model.Qwen4ExpForCausalLM, SupportsEagle3):
+class AscendQwen4ExpForCausalLM(
+    ExternalPLEWeightsMixin, MtpUnpackForwardMixin, upstream_model.Qwen4ExpForCausalLM, SupportsEagle3
+):
     """Qwen3.8-Flash-Next text model using Ascend platform operators."""
 
     pp_intermediate_tensors_are_full_tokens = True
@@ -407,16 +410,6 @@ class AscendQwen4ExpForCausalLM(ExternalPLEWeightsMixin, upstream_model.Qwen4Exp
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         shared_ple_config(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
-
-    def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None, **kwargs):
-        from .mtp_opt import unpack_mtp_hidden_buffer
-
-        out = super().forward(input_ids, positions, intermediate_tensors, inputs_embeds, **kwargs)
-        return unpack_mtp_hidden_buffer(
-            self.model,
-            out,
-            enabled=bool(getattr(self.model, "_mtp_buf_outside_compile", False)),
-        )
 
     def process_weights_after_loading(self) -> None:
         parent_hook = getattr(super(), "process_weights_after_loading", None)
@@ -473,7 +466,10 @@ class AscendQwen4ExpProcessingInfo(_AscendProcessorMixin, upstream_model.Qwen4Ex
     dummy_inputs=Qwen3VLDummyInputsBuilder,
 )
 class AscendQwen4ExpForConditionalGeneration(
-    ExternalPLEWeightsMixin, _AscendVLPreprocessMixin, upstream_model.Qwen4ExpForConditionalGeneration
+    ExternalPLEWeightsMixin,
+    MtpUnpackForwardMixin,
+    _AscendVLPreprocessMixin,
+    upstream_model.Qwen4ExpForConditionalGeneration,
 ):
     """Qwen3.8-Flash-Next multimodal model using Ascend operators."""
 
@@ -482,16 +478,6 @@ class AscendQwen4ExpForConditionalGeneration(
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "model") -> None:
         shared_ple_config(vllm_config)
         super().__init__(vllm_config=vllm_config, prefix=prefix)
-
-    def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None, **kwargs):
-        from .mtp_opt import unpack_mtp_hidden_buffer
-
-        out = super().forward(input_ids, positions, intermediate_tensors, inputs_embeds, **kwargs)
-        return unpack_mtp_hidden_buffer(
-            self.language_model.model,
-            out,
-            enabled=bool(getattr(self.language_model.model, "_mtp_buf_outside_compile", False)),
-        )
 
     def process_weights_after_loading(self) -> None:
         parent_hook = getattr(super(), "process_weights_after_loading", None)

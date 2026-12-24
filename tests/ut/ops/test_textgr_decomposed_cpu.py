@@ -42,6 +42,7 @@ def test_model_textgr_combines_final_weights_and_selects_norm(rows, enabled, exp
     module = SimpleNamespace(
         _textgr_enabled=True,
         _textgr_gamma=normalized[0],
+        _can_use_textgr_nz_dispatch=Mock(return_value=False),
         _can_mix_textgr_nz=Mock(return_value=enabled),
         config=SimpleNamespace(rms_norm_eps=1e-6, hc_lowrank=16),
         hc_count=4,
@@ -142,6 +143,7 @@ def test_textgr_nz_gating_respects_graph_scope_and_max_rows(capturing, rows, exp
     scope = {
         "GatedResidual": object,
         "torch": torch,
+        "hc_decomposed_max_rows": lambda: 256,
         "_in_aclgraph_capture_or_warmup": lambda: capturing,
     }
     exec(compile(ast.Module(body=[max_rows_assign], type_ignores=[]), str(path), "exec"), scope)
@@ -176,6 +178,7 @@ def test_partial_block_rows_use_supported_combine_fallback(rows):
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), scope)
     layer = object.__new__(scope[node.name])
     layer._textgr_enabled = True
+    layer._can_use_textgr_nz_dispatch = lambda x: False
     layer._can_mix_textgr_nz = lambda x: True
     layer._textgr_gamma = torch.ones(8)
     layer.config = SimpleNamespace(rms_norm_eps=1e-6)

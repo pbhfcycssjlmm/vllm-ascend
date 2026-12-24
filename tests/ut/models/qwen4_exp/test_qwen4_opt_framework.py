@@ -430,6 +430,8 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
         "vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/base_worker.py",
         "vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_scheduler.py",
         "vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/pull_worker.py",
+        "vllm_ascend/distributed/kv_transfer/kv_p2p/hisparse_pd.py",
+        "vllm_ascend/attention/backend_selector.py",
         "vllm_ascend/worker/worker.py",
         "vllm_ascend/platform.py",
         "vllm_ascend/envs.py",
@@ -437,10 +439,13 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
     )
 
     def test_py_compile_all_touched_python_files(self) -> None:
-        for rel_path in self.TOUCHED_PY_FILES:
-            full_path = REPO_ROOT / rel_path
-            self.assertTrue(full_path.exists(), f"Missing touched file: {rel_path}")
-            py_compile.compile(str(full_path), doraise=True)
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for idx, rel_path in enumerate(self.TOUCHED_PY_FILES):
+                full_path = REPO_ROOT / rel_path
+                self.assertTrue(full_path.exists(), f"Missing touched file: {rel_path}")
+                py_compile.compile(str(full_path), cfile=str(Path(tmpdir) / f"f_{idx}.pyc"), doraise=True)
 
     def test_no_legacy_monkey_patch_folders_exist(self) -> None:
         self.assertFalse((REPO_ROOT / "qwen4_a5_opt").exists(), "Legacy qwen4_a5_opt/ must be removed")

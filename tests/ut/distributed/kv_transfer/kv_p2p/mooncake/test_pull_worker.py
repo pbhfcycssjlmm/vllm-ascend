@@ -3436,7 +3436,7 @@ def test_replica_round_robin_continues_per_engine_across_queue_items(mode: str) 
     thread._get_remote_metadata = MagicMock(side_effect=[None, RuntimeError("unavailable"), None, None, None])
     indices: dict[str, int] = {}
 
-    def record_indices(_engine, _metadata, requests, selection_index_offset=0):
+    def record_indices(_engine, _metadata, requests, selection_index_offset=0, **_kwargs):
         indices.update({rid: i for i, rid in enumerate(requests, start=selection_index_offset)})
         return {}, None
 

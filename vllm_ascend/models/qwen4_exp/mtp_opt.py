@@ -625,3 +625,18 @@ def maybe_get_trunc_top_tokens(mtp_model: Any, hidden_states: Any):
             logger.info("[MTP-TRUNC-VOCAB] Active M=%d K=%d", hidden_states.shape[0], hidden_states.shape[1])
         return torch.ops.vllm.qwen4_mtp_trunc_top_tokens(hidden_states, triple[0], triple[1], triple[2])
     return None
+
+
+class MtpUnpackForwardMixin:
+    """Unpack external MTP hidden buffer without duplicating forward() overrides in model.py."""
+
+    def forward(self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None, **kwargs):
+        out = super().forward(input_ids, positions, intermediate_tensors, inputs_embeds, **kwargs)
+        inner = getattr(getattr(self, "language_model", None), "model", None) or getattr(self, "model", None)
+        if inner is None:
+            return out
+        return unpack_mtp_hidden_buffer(
+            inner,
+            out,
+            enabled=bool(getattr(inner, "_mtp_buf_outside_compile", False)),
+        )
