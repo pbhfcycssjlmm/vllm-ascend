@@ -30,7 +30,7 @@ automatically isolates `torch_compile_cache` entries on both Atlas A3 and Atlas 
 | Domain | Capability | Canonical Flag (`VLLM_ASCEND_*`) | Legacy Alias | Default | Targets |
 | :--- | :--- | :--- | :--- | :---: | :---: |
 | **1 · Kernels** | FLA GDN prefill `state_v_first=False` | `VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE=1` | `O27F_GDN_PREFILL_VFIRST_FALSE` | OFF | A3, A5 |
-| **1 · Kernels** | ~~Triton fused decode `shared_expert_gate` (`M<=128`)~~ (**DEPRECATED**: `-20.5 pt` MME scalar-sigmoid drift; superseded by vector `moe_gate_add` `#28188`) | `VLLM_ASCEND_FUSED_SHARED_GATE=1` | `O29A_FUSED_SHARED_GATE` | **DO NOT USE** | Retired |
+| **1 · Kernels** | Persistent 2D-burst TextGR (`HardwareProfile` prefill crossover) | `VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT=1` | — | OFF | A5 (`#28171`) |
 | **1 · Kernels** | Ascend-Triton QSA metadata builder | `VLLM_ASCEND_QSA_META_TRITON=1` | `O28_QSA_META_TRITON` | OFF | A3, A5 |
 | **1 · Kernels** | Dynamic TextGR FRACTAL_NZ max-row threshold | `VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS=<N>` | — | `256` (stock) | A3, A5 |
 | **1 · Kernels** | Runtime custom-op TextGR NZ dispatch (ACLGraph) | `VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH=1` | `O36_HC_DECOMPOSED_ACLGRAPH` | OFF | A3, A5 |
@@ -64,11 +64,10 @@ export MALLOC_TRIM_THRESHOLD_=131072
 export VLLM_KV_CACHE_LAYOUT=BLHNC
 
 # Certified lossless A5 opt-in stack (6-arm 2,374-Q MME verified: 1,861/2,374 vs Stock 1,863/2,374, errors=0)
-# Note: keep VLLM_ASCEND_FUSED_SHARED_GATE=0 (vector moe_gate_add from #28188 runs automatically).
+# Vector moe_gate_add (#28188) runs automatically; HardwareProfile (#28171) supplies prefill_min_rows=2048 on A5.
 export VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH=1
 export VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS=1024
 export VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT=1
-export VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS=2048
 export VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE=1
 export VLLM_ASCEND_MTP_W8A8_LM_HEAD=1
 

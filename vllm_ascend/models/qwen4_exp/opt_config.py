@@ -48,16 +48,6 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         affects_compile=False,
         description="Boundary-only transpose with state_v_first=False for FLA GDN prefill.",
     ),
-    "fused_shared_expert_gate": OptFeatureSpec(
-        key="fused_shared_expert_gate",
-        domain="kernels",
-        canonical_env="VLLM_ASCEND_FUSED_SHARED_GATE",
-        aliases=("O29A_FUSED_SHARED_GATE",),
-        kind="bool",
-        default=False,
-        affects_compile=True,
-        description="Ascend-Triton fused decode shared-expert output gate for M<=128.",
-    ),
     "qsa_metadata_triton": OptFeatureSpec(
         key="qsa_metadata_triton",
         domain="kernels",
@@ -292,10 +282,6 @@ def is_enabled(key: str, env: Mapping[str, str] | None = None) -> bool:
 
 def gdn_prefill_vfirst_false(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("gdn_prefill_vfirst_false", env=env))
-
-
-def fused_shared_expert_gate(env: Mapping[str, str] | None = None) -> bool:
-    return bool(get_feature_value("fused_shared_expert_gate", env=env))
 
 
 def qsa_metadata_triton(env: Mapping[str, str] | None = None) -> bool:

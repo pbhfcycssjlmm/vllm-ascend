@@ -16,22 +16,12 @@
       "sunset_condition": "Remove opt-in gate once vllm-ascend#26755 lands in the base release.",
       "status": "approved_upstream_pending_merge"
     },
-    "fused_shared_expert_gate": {
-      "domain": "kernels",
-      "canonical_env": "VLLM_ASCEND_FUSED_SHARED_GATE",
-      "legacy_aliases": ["O29A_FUSED_SHARED_GATE"],
-      "serving_value": "DEPRECATED (2026-12-24): scalar tl.sigmoid lowering caused -20.5 pt (-13 net Q / 2,374) MME drift and hurt shared/routed stream overlap (+57ms median latency vs Loop #6 vector moe_gate_add). Keep disabled; superseded by PR #28188.",
-      "upstream_pr": "vllm-project/vllm-ascend#27404",
-      "upstream_replacement": "vllm-project/vllm-ascend#28188",
-      "sunset_condition": "Remove deprecated flag; use upstream persistent vector shared_expert_gate_add (PR #28188) instead.",
-      "status": "deprecated_superseded_by_upstream"
-    },
     "qsa_metadata_triton": {
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_QSA_META_TRITON",
       "legacy_aliases": ["O28_QSA_META_TRITON"],
       "serving_value": "Ascend-native Triton QSA metadata preparation with do_not_specialize eliminating host sync overhead.",
-      "upstream_pr": "upstream_vllm_ascend_qsa_metadata_triton",
+      "upstream_pr": "vllm-project/vllm-ascend (native qsa_meta Triton)",
       "upstream_replacement": "Native Ascend Triton build_qsa_metadata in qsa.py",
       "sunset_condition": "Remove opt-in gate once upstream enables Triton QSA metadata by default.",
       "status": "active_optin_certified"
@@ -60,21 +50,21 @@
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT",
       "legacy_aliases": [],
-      "serving_value": "Persistent contiguous-slice Triton-Ascend kernels pinning RMSNorm gamma in AIV UB (1.35x-1.76x in NPU graph decode N>=16, 1.30x-1.53x in large eager prefill N>=2048 on Atlas A5).",
-      "upstream_pr": "pending_upstream_pr_textgr_persistent",
-      "upstream_replacement": "Upstream persistent Triton-Ascend TextGR kernels in hc_persistent.py",
-      "sunset_condition": "Remove opt-in gate once persistent TextGR kernels become default on A5/A3.",
-      "status": "active_optin_candidate"
+      "serving_value": "Persistent 2D-burst Triton-Ascend TextGR kernels pinning RMSNorm gamma in AIV UB (2.87x combine_norm, -15.96% E2E device time, +10.8% out tok/s at c=64, 64/64 lossless parity on Atlas A5).",
+      "upstream_pr": "vllm-project/vllm-ascend#28171",
+      "upstream_replacement": "vllm-project/vllm-ascend#28171",
+      "sunset_condition": "Remove opt-in gate once vllm-ascend#28171 merges into base release.",
+      "status": "active_upstream_pr"
     },
     "hc_decomposed_prefill_min_rows": {
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS",
       "legacy_aliases": [],
-      "serving_value": "Minimum eager prefill row count (e.g. 2048 on A5) routing large prefill chunks to persistent decomposed FRACTAL_NZ TextGR while keeping 1..2047 eager batches on stock CANN op.",
-      "upstream_pr": "pending_upstream_pr_textgr_persistent",
-      "upstream_replacement": "HardwareProfile per-arch TextGR prefill crossover threshold",
-      "sunset_condition": "Retire env override once hardware profiles carry prefill crossover thresholds.",
-      "status": "active_optin_candidate"
+      "serving_value": "Optional override for eager prefill TextGR threshold; when unset and persistent mode is enabled, HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (A5=2048, uncalibrated=None) supplies the family-calibrated crossover.",
+      "upstream_pr": "vllm-project/vllm-ascend#28171",
+      "upstream_replacement": "HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (vllm-project/vllm-ascend#28171)",
+      "sunset_condition": "Retire env override once vllm-ascend#28171 HardwareProfile fields land in base release.",
+      "status": "active_upstream_pr"
     },
     "mtp_buf_outside_compile": {
       "domain": "speculative_mtp",
@@ -191,10 +181,30 @@
       "canonical_env": "VLLM_ASCEND_FORCE_FA3",
       "legacy_aliases": [],
       "serving_value": "Opt-in dense GQA flash_attn_npu_3 backend override for standalone/MTP Qwen4 evaluation (never touches MLA/SFA/QSA/PCP or quantized KV).",
-      "upstream_pr": "platform_qwen4_fa3_optin",
+      "upstream_pr": "vllm-project/vllm-ascend (standalone Qwen4 FA3 opt-in)",
       "upstream_replacement": "Upstream platform.py standalone Qwen4/Qwen3 FA3 routing",
       "sunset_condition": "Delete once upstream platform.py enables FA3 routing for standalone/MTP Qwen4Exp.",
       "status": "active_optin_eval"
     }
-  }
+  },
+  "active_upstream_kernel_prs": [
+    {"pr": "vllm-project/vllm-ascend#28024", "topic": "Mooncake SFA v2 spec transfer address propagation"},
+    {"pr": "vllm-project/vllm-ascend#28075", "topic": "GBSA indexer top-k / QSA Ascend alignment"},
+    {"pr": "vllm-project/vllm-ascend#28161", "topic": "Atlas A5 single-launch fused categorical sampling"},
+    {"pr": "vllm-project/vllm-ascend#28171", "topic": "Persistent 2D-burst TextGR kernels + HardwareProfile prefill crossover"},
+    {"pr": "vllm-project/vllm-ascend#28175", "topic": "Vectorized 2D split_qkv_rmsnorm_mrope Triton kernel"},
+    {"pr": "vllm-project/vllm-ascend#28176", "topic": "Persistent 2D 4-tap burst qsa_compressed_cache Triton kernel"},
+    {"pr": "vllm-project/vllm-ascend#28183", "topic": "Zero-copy contiguous mixed spec/non-spec GDN batch split"},
+    {"pr": "vllm-project/vllm-ascend#28188", "topic": "Persistent fused_gdn_prepare, vector moe_gate_add, and _store_qsa_rows"},
+    {"pr": "vllm-project/vllm-ascend#28194", "topic": "Persistent contiguous-token gated LayerNorm skipping inference Mean/Rstd"},
+    {"pr": "vllm-project/vllm-ascend#28220", "topic": "Persistent 3-tap shift-register Triton PLE prefill conv"}
+  ],
+  "retired_features": [
+    {
+      "key": "fused_shared_expert_gate",
+      "closed_pr": "vllm-project/vllm-ascend#27404",
+      "retired_on": "2026-12-24",
+      "reason": "6-arm 2,374-Q MME forensics proved 0-D scalar tl.sigmoid caused -20.5 pt (-13 net Q) drift and stalled shared/routed stream overlap (+57ms). Physically removed; superseded by vector moe_gate_add (#28188)."
+    }
+  ]
 }

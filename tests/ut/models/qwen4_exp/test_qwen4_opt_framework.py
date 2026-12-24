@@ -86,7 +86,6 @@ class TestQwen4OptRegistryAndLifecycle(unittest.TestCase):
     def test_canonical_and_legacy_aliases_and_precedence(self) -> None:
         # Legacy aliases turn features ON cleanly.
         self.assertTrue(self.opt.gdn_prefill_vfirst_false({"O27F_GDN_PREFILL_VFIRST_FALSE": "1"}))
-        self.assertTrue(self.opt.fused_shared_expert_gate({"O29A_FUSED_SHARED_GATE": "1"}))
         self.assertTrue(self.opt.qsa_metadata_triton({"O28_QSA_META_TRITON": "1"}))
         self.assertTrue(self.opt.mtp_buf_outside_compile({"O27E_MTP_BUF_OUTSIDE_COMPILE": "1"}))
         self.assertTrue(self.opt.mtp_w8a8_lm_head({"O30A_MTP_LMHEAD_W8A8_NZ": "1"}))
@@ -106,8 +105,8 @@ class TestQwen4OptRegistryAndLifecycle(unittest.TestCase):
 
         # Canonical flag overrides legacy alias even when explicitly set to "0".
         self.assertFalse(
-            self.opt.fused_shared_expert_gate(
-                {"VLLM_ASCEND_FUSED_SHARED_GATE": "0", "O29A_FUSED_SHARED_GATE": "1"}
+            self.opt.hc_decomposed_aclgraph(
+                {"VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH": "0", "O36_HC_DECOMPOSED_ACLGRAPH": "1"}
             )
         )
         # O30A yields automatically when O34 truncated vocab map is active.
@@ -132,7 +131,7 @@ class TestQwen4OptRegistryAndLifecycle(unittest.TestCase):
         factors = self.opt.active_compile_factors(
             {
                 "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": "1",  # runtime-only (not compile)
-                "O29A_FUSED_SHARED_GATE": "1",
+                "O36_HC_DECOMPOSED_ACLGRAPH": "1",
                 "VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS": "1024",
                 "O34_MTP_TRUNC_VOCAB_MAP": "/data/vocab.json",
                 "O35_MOONCAKE_KV_BOTH": "1",  # runtime-only (not compile)
@@ -141,7 +140,7 @@ class TestQwen4OptRegistryAndLifecycle(unittest.TestCase):
         self.assertEqual(
             factors,
             {
-                "fused_shared_expert_gate": "1",
+                "hc_decomposed_aclgraph": "1",
                 "hc_decomposed_max_rows": "1024",
                 "mtp_trunc_vocab_map": "/data/vocab.json",
             },
@@ -408,7 +407,6 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
     TOUCHED_PY_FILES = (
         "vllm_ascend/models/qwen4_exp/opt_config.py",
         "vllm_ascend/compilation/compiler_interface.py",
-        "vllm_ascend/ops/triton/fused_shared_expert_gate.py",
         "vllm_ascend/ops/fused_moe/shared_experts.py",
         "vllm_ascend/device/device_op.py",
         "vllm_ascend/ops/triton/qwen4_exp/qsa_meta.py",
@@ -456,7 +454,6 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
         for rel_path in (
             "vllm_ascend/models/qwen4_exp/mtp_opt.py",
             "vllm_ascend/models/qwen4_exp/hc_fused.py",
-            "vllm_ascend/ops/triton/fused_shared_expert_gate.py",
         ):
             src = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
             tree = ast.parse(src)
