@@ -20,11 +20,11 @@
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_FUSED_SHARED_GATE",
       "legacy_aliases": ["O29A_FUSED_SHARED_GATE"],
-      "serving_value": "Ascend-Triton fused decode shared-expert output gate projection + sigmoid + mul (+ routed add) for M<=128 with dtype-aware BF16 validate_consistency tolerance.",
+      "serving_value": "DEPRECATED (2026-12-24): scalar tl.sigmoid lowering caused -20.5 pt (-13 net Q / 2,374) MME drift and hurt shared/routed stream overlap (+57ms median latency vs Loop #6 vector moe_gate_add). Keep disabled; superseded by PR #28188.",
       "upstream_pr": "vllm-project/vllm-ascend#27404",
-      "upstream_replacement": "vllm-project/vllm-ascend#27404",
-      "sunset_condition": "Remove opt-in wrapper once vllm-ascend#27404 lands in the base release.",
-      "status": "active_upstream_pr"
+      "upstream_replacement": "vllm-project/vllm-ascend#28188",
+      "sunset_condition": "Remove deprecated flag; use upstream persistent vector shared_expert_gate_add (PR #28188) instead.",
+      "status": "deprecated_superseded_by_upstream"
     },
     "qsa_metadata_triton": {
       "domain": "kernels",
