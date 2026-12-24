@@ -303,7 +303,9 @@ def split_qkv_rmsnorm_mrope_kernel(
         if HAS_BIAS:
             k_normalized = k_normalized + k_bias
         y1 = extract_slice(k_normalized, offsets=(0, 0), sizes=(NUM_KV_HEADS, HALF_ROPE_DIM), strides=(1, 1))
-        y2 = extract_slice(k_normalized, offsets=(0, HALF_ROPE_DIM), sizes=(NUM_KV_HEADS, HALF_ROPE_DIM), strides=(1, 1))
+        y2 = extract_slice(
+            k_normalized, offsets=(0, HALF_ROPE_DIM), sizes=(NUM_KV_HEADS, HALF_ROPE_DIM), strides=(1, 1)
+        )
         k_out = k_normalized.to(out_k_ptr.dtype.element_ty)
         k_out = insert_slice(
             k_out,
