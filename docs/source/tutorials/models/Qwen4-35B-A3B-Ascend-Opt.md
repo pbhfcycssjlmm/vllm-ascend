@@ -1,8 +1,11 @@
 # Qwen4-35B-A3B Unified Optimization Guide (Atlas A3 & Atlas A5)
 
 This guide covers deploying **Qwen4-35B-A3B** on both **Ascend Atlas A3 (910C)** and
-**Ascend Atlas A5 (950DT)** using the native opt-in optimization framework integrated
-directly into `vllm_ascend/`.
+**Ascend Atlas A5 (950DT)** from a **single unified branch (`feat/qwen4-35b-a3b`)**.
+Following upstream `vllm-ascend` architecture, all hardware-generation differences are
+governed strictly by [`HardwareProfile`](../../../vllm_ascend/device/hardware_profile.py)
+(`HardwareCapability` + typed policy/threshold fields) and `get_vectorcore_num()` for
+persistent Triton grid sizing — never by split hardware branches or ad-hoc SoC string checks.
 
 All optimizations are **strictly opt-in (default OFF)**, governed by a single feature
 registry ([`opt_config.py`](../../../vllm_ascend/models/qwen4_exp/opt_config.py)) and
@@ -27,7 +30,7 @@ automatically isolates `torch_compile_cache` entries on both Atlas A3 and Atlas 
 | Domain | Capability | Canonical Flag (`VLLM_ASCEND_*`) | Legacy Alias | Default | Targets |
 | :--- | :--- | :--- | :--- | :---: | :---: |
 | **1 · Kernels** | FLA GDN prefill `state_v_first=False` | `VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE=1` | `O27F_GDN_PREFILL_VFIRST_FALSE` | OFF | A3, A5 |
-| **1 · Kernels** | Triton fused decode `shared_expert_gate` (`M<=128`) | `VLLM_ASCEND_FUSED_SHARED_GATE=1` | `O29A_FUSED_SHARED_GATE` | OFF | A3, A5 |
+| **1 · Kernels** | ~~Triton fused decode `shared_expert_gate` (`M<=128`)~~ (**DEPRECATED**: `-20.5 pt` MME scalar-sigmoid drift; superseded by vector `moe_gate_add` `#28188`) | `VLLM_ASCEND_FUSED_SHARED_GATE=1` | `O29A_FUSED_SHARED_GATE` | **DO NOT USE** | Retired |
 | **1 · Kernels** | Ascend-Triton QSA metadata builder | `VLLM_ASCEND_QSA_META_TRITON=1` | `O28_QSA_META_TRITON` | OFF | A3, A5 |
 | **1 · Kernels** | Dynamic TextGR FRACTAL_NZ max-row threshold | `VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS=<N>` | — | `256` (stock) | A3, A5 |
 | **1 · Kernels** | Runtime custom-op TextGR NZ dispatch (ACLGraph) | `VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH=1` | `O36_HC_DECOMPOSED_ACLGRAPH` | OFF | A3, A5 |
@@ -48,7 +51,7 @@ automatically isolates `torch_compile_cache` entries on both Atlas A3 and Atlas 
 
 ### 3.1 Atlas A5 (Ascend 950DT, 96 GiB HBM/Die)
 
-Recommended topology: **`TP=1 + DP=8`** for online chat/coding, or **`5P+3D`** PD disaggregation (`DEVICE_URMA`) for long-context RAG (`16K-34K+`). Container must pass `--pid=host` for UB thread affinity.
+Recommended topology: **`5P+3D`** PD disaggregation (`DEVICE_URMA` + `RouteServer V6` + `--scheduling-policy priority`) for mixed commercial traffic (`92.8%–95.6%` SLA). Do **not** pass `--pid=host` on shared hosts.
 
 ```bash
 export OMP_NUM_THREADS=4
@@ -60,10 +63,13 @@ export MALLOC_ARENA_MAX=4
 export MALLOC_TRIM_THRESHOLD_=131072
 export VLLM_KV_CACHE_LAYOUT=BLHNC
 
-# Certified lossless A5 opt-in stack (Full 2,374-Q MME verified, errors=0)
+# Certified lossless A5 opt-in stack (6-arm 2,374-Q MME verified: 1,861/2,374 vs Stock 1,863/2,374, errors=0)
+# Note: keep VLLM_ASCEND_FUSED_SHARED_GATE=0 (vector moe_gate_add from #28188 runs automatically).
+export VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH=1
 export VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS=1024
+export VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT=1
+export VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS=2048
 export VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE=1
-export VLLM_ASCEND_FUSED_SHARED_GATE=1
 export VLLM_ASCEND_MTP_W8A8_LM_HEAD=1
 
 # Pure kv_producer (Prefill-only) nodes may additionally enable:
@@ -89,7 +95,6 @@ export VLLM_KV_CACHE_LAYOUT=BLHNC
 export VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE=1
 export VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE=1
 export VLLM_ASCEND_QSA_META_TRITON=1
-export VLLM_ASCEND_FUSED_SHARED_GATE=1
 export VLLM_ASCEND_MTP_W8A8_LM_HEAD=1
 export VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH=1
 
