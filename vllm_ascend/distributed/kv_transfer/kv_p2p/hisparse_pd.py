@@ -567,13 +567,13 @@ class _QSAHiSparsePullThread(_HiSparsePullThread):
         # Check all PP stages before Mooncake truncates the two page lists
         # to their common length. One Indexer block can span several READ pages.
         try:
+            if remote_layer_index_pairs is not None:
+                layer_pairs_by_pp_rank = remote_layer_index_pairs
+            else:
+                with self.remote_metadata_lock:
+                    layer_pairs_by_pp_rank = self.remote_layer_index_pairs[remote_engine_id]
             layouts = set()
-            layer_pairs = (
-                remote_layer_index_pairs
-                if remote_layer_index_pairs is not None
-                else self.remote_layer_index_pairs[remote_engine_id]
-            )
-            for rank, pairs in layer_pairs.items():
+            for rank, pairs in layer_pairs_by_pp_rank.items():
                 peer = remote_metadata.metadata_by_pp_rank[rank]
                 for local, remote in pairs:
                     group_id = self.group_indices[local]
