@@ -45,9 +45,7 @@ def can_use_hc_persistent_norm(
         return False
     if int(weight.numel()) not in (group_dim, dim):
         return False
-    if injection is not None and (injection.shape != (rows, 4) or injection.stride(1) != 1):
-        return False
-    return True
+    return injection is None or (injection.shape == (rows, 4) and injection.stride(1) == 1)
 
 
 def can_use_hc_persistent_down_silu(down: torch.Tensor, lowrank: int, hc_count: int) -> bool:
