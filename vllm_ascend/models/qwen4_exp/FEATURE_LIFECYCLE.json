@@ -197,7 +197,8 @@
     {"pr": "vllm-project/vllm-ascend#28183", "topic": "Zero-copy contiguous mixed spec/non-spec GDN batch split"},
     {"pr": "vllm-project/vllm-ascend#28188", "topic": "Persistent fused_gdn_prepare, vector moe_gate_add, and _store_qsa_rows"},
     {"pr": "vllm-project/vllm-ascend#28194", "topic": "Persistent contiguous-token gated LayerNorm skipping inference Mean/Rstd"},
-    {"pr": "vllm-project/vllm-ascend#28220", "topic": "Persistent 3-tap shift-register Triton PLE prefill conv"}
+    {"pr": "vllm-project/vllm-ascend#28220", "topic": "Persistent 3-tap shift-register Triton PLE prefill conv"},
+    {"pr": "vllm-project/vllm-ascend#28296", "topic": "In-place QSA draft decode metadata refresh for fused multi-step MTP speculator (Closes #28166)"}
   ],
   "retired_features": [
     {
