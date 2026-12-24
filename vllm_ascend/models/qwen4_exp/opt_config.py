@@ -88,6 +88,26 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         affects_compile=True,
         description="Runtime custom-op dispatch for TextGR FRACTAL_NZ under torch.compile + ACLGraph.",
     ),
+    "hc_decomposed_persistent": OptFeatureSpec(
+        key="hc_decomposed_persistent",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description="Persistent contiguous-slice Triton-Ascend kernels for TextGR (N >= 16).",
+    ),
+    "hc_decomposed_prefill_min_rows": OptFeatureSpec(
+        key="hc_decomposed_prefill_min_rows",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS",
+        aliases=(),
+        kind="int",
+        default=0,
+        affects_compile=True,
+        description="Minimum eager prefill row count for decomposed FRACTAL_NZ TextGR (0=disabled, e.g. 2048 on A5).",
+    ),
     "mtp_buf_outside_compile": OptFeatureSpec(
         key="mtp_buf_outside_compile",
         domain="speculative_mtp",
@@ -293,6 +313,14 @@ def hc_decomposed_max_rows(env: Mapping[str, str] | None = None) -> int:
 
 def hc_decomposed_aclgraph(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("hc_decomposed_aclgraph", env=env))
+
+
+def hc_decomposed_persistent(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("hc_decomposed_persistent", env=env))
+
+
+def hc_decomposed_prefill_min_rows(env: Mapping[str, str] | None = None) -> int:
+    return int(get_feature_value("hc_decomposed_prefill_min_rows", env=env))
 
 
 def hc_decomposed_enabled(env: Mapping[str, str] | None = None) -> bool:

@@ -25,6 +25,8 @@ from vllm_ascend.models.qwen4_exp.opt_config import (
     hc_decomposed_aclgraph,
     hc_decomposed_force_small_batch,
     hc_decomposed_max_rows,
+    hc_decomposed_persistent,
+    hc_decomposed_prefill_min_rows,
 )
 from vllm_ascend.ops.triton.qwen4_exp.hc import (
     _grouped_gemma_rmsnorm,
@@ -37,6 +39,15 @@ from vllm_ascend.ops.triton.qwen4_exp.hc import (
     grouped_gemma_rmsnorm,
     hc_gate_mix,
     hc_silu,
+)
+from vllm_ascend.ops.triton.qwen4_exp.hc_persistent import (
+    can_use_hc_persistent_down_silu,
+    can_use_hc_persistent_gate_mix,
+    can_use_hc_persistent_norm,
+    grouped_gemma_rmsnorm_persistent,
+    hc_combine_final_norm_persistent,
+    hc_down_silu_inject_persistent,
+    hc_gate_mix_persistent,
 )
 from vllm_ascend.utils import ACL_FORMAT_FRACTAL_NZ
 
@@ -90,19 +101,26 @@ def _textgr_decomposed_mix(
     use_combine: bool,
     *,
     fuse_down_activation: bool = False,
+    use_persistent: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run TextGR's projections and gates on an already-normalized input."""
     direct_npu = normalized.device.type == "npu" and not torch.compiler.is_compiling()
     down_output = F.linear(normalized, down)
     injection = None
     if use_combine and fuse_down_activation:
-        activated, injection = _hc_down_silu_inject(down_output, lowrank, hc_count)
+        if use_persistent and direct_npu and can_use_hc_persistent_down_silu(down_output, lowrank, hc_count):
+            activated, injection = hc_down_silu_inject_persistent(down_output, lowrank, hc_count)
+        else:
+            activated, injection = _hc_down_silu_inject(down_output, lowrank, hc_count)
     else:
         silu_fn = _hc_silu if direct_npu else hc_silu
         activated = silu_fn(down_output[:, :lowrank], hc_count)
     gate = F.linear(activated, up)
-    mix_fn = _hc_gate_mix if direct_npu else hc_gate_mix
-    mixed = mix_fn(normalized, gate, hc_count)
+    if use_persistent and direct_npu and can_use_hc_persistent_gate_mix(normalized, gate, hc_count):
+        mixed = hc_gate_mix_persistent(normalized, gate, hc_count)
+    else:
+        mix_fn = _hc_gate_mix if direct_npu else hc_gate_mix
+        mixed = mix_fn(normalized, gate, hc_count)
     if use_combine and not fuse_down_activation:
         logits = down_output[:, lowrank : lowrank + hc_count]
         injection = (2.0 * torch.sigmoid(logits.float() / hc_count)).to(normalized.dtype)
@@ -110,11 +128,15 @@ def _textgr_decomposed_mix(
 
 
 def _should_use_decomposed_runtime(hidden_states: torch.Tensor, max_rows: int) -> bool:
-    if max_rows <= 0 or not (0 < hidden_states.shape[0] <= max_rows and hidden_states.stride(-1) == 1):
+    if hidden_states.stride(-1) != 1 or hidden_states.shape[0] <= 0:
         return False
-    if hc_decomposed_force_small_batch():
+    rows = hidden_states.shape[0]
+    if _in_aclgraph_capture_or_warmup():
+        return max_rows > 0 and rows <= max_rows
+    if max_rows > 0 and rows <= max_rows and hc_decomposed_force_small_batch():
         return True
-    return _in_aclgraph_capture_or_warmup()
+    prefill_min_rows = hc_decomposed_prefill_min_rows()
+    return prefill_min_rows > 0 and rows >= prefill_min_rows
 
 
 def _run_stock_textgr_mix(
@@ -158,9 +180,14 @@ def _qwen4_exp_textgr_nz_mix_dispatch(
     max_rows: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if _should_use_decomposed_runtime(hidden_states, max_rows):
-        norm = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
+        use_pers = hc_decomposed_persistent()
+        if use_pers and can_use_hc_persistent_norm(hidden_states, gamma, hc_count):
+            norm = grouped_gemma_rmsnorm_persistent(hidden_states, gamma, eps, hc_count)
+        else:
+            norm = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
         mixed, inj = _textgr_decomposed_mix(
-            norm, nz_down, nz_up, lowrank, hc_count, use_combine, fuse_down_activation=True
+            norm, nz_down, nz_up, lowrank, hc_count, use_combine,
+            fuse_down_activation=True, use_persistent=use_pers,
         )
         return mixed, (inj if inj is not None else hidden_states.new_empty((0, hc_count)))
     return _run_stock_textgr_mix(hidden_states, gamma, nd_down, nd_up, eps, lowrank, hc_count, use_combine)
@@ -204,8 +231,13 @@ def _qwen4_exp_textgr_nz_combine_mix_dispatch(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     rows = hidden_states.shape[0]
     if _should_use_decomposed_runtime(hidden_states, max_rows):
+        use_pers = hc_decomposed_persistent()
         if prev_block_output.shape[0] == rows:
-            if rows >= _HC_SEGMENTED_NORM_MIN_ROWS:
+            if use_pers and can_use_hc_persistent_norm(hidden_states, gamma, hc_count, prev_injection):
+                combined, norm = hc_combine_final_norm_persistent(
+                    hidden_states, prev_block_output, prev_injection, gamma, eps, hc_count
+                )
+            elif rows >= _HC_SEGMENTED_NORM_MIN_ROWS:
                 combined, norm = _hc_combine_final_norm_segmented(
                     hidden_states, prev_block_output, prev_injection, gamma, eps, hc_count
                 )
@@ -215,9 +247,13 @@ def _qwen4_exp_textgr_nz_combine_mix_dispatch(
                 )
         else:
             combined = combine_final(hidden_states, prev_block_output, prev_injection, hc_count)
-            norm = _grouped_gemma_rmsnorm(combined, gamma, eps, hc_count)
+            if use_pers and can_use_hc_persistent_norm(combined, gamma, hc_count):
+                norm = grouped_gemma_rmsnorm_persistent(combined, gamma, eps, hc_count)
+            else:
+                norm = _grouped_gemma_rmsnorm(combined, gamma, eps, hc_count)
         mixed, inj = _textgr_decomposed_mix(
-            norm, nz_down, nz_up, lowrank, hc_count, use_combine, fuse_down_activation=True
+            norm, nz_down, nz_up, lowrank, hc_count, use_combine,
+            fuse_down_activation=True, use_persistent=use_pers,
         )
         return combined, mixed, (inj if inj is not None else hidden_states.new_empty((0, hc_count)))
     combined = combine_final(hidden_states, prev_block_output, prev_injection, hc_count)
@@ -330,6 +366,7 @@ class AscendTextGatedResidual(GatedResidual):
         self._textgr_up = self.input_mix_weight_up.weight.detach().contiguous()
         self._hc_decomposed_aclgraph = hc_decomposed_aclgraph()
         self._hc_decomposed_max_rows = hc_decomposed_max_rows()
+        self._hc_decomposed_prefill_min_rows = hc_decomposed_prefill_min_rows()
 
     def _merged_textgr_down(self) -> torch.Tensor:
         if self.use_combine:
@@ -379,9 +416,13 @@ class AscendTextGatedResidual(GatedResidual):
         return True
 
     def _can_use_textgr_nz_dispatch(self, hidden_states: torch.Tensor) -> bool:
-        return (
+        aclgraph_ok = (
             getattr(self, "_hc_decomposed_aclgraph", False)
             and getattr(self, "_hc_decomposed_max_rows", _HC_DECOMPOSED_MAX_ROWS) > 0
+        )
+        prefill_ok = getattr(self, "_hc_decomposed_prefill_min_rows", 0) > 0
+        return (
+            (aclgraph_ok or prefill_ok)
             and self._textgr_gamma is not None
             and self._textgr_nz_down is not None
             and self._textgr_nz_up is not None

@@ -318,3 +318,57 @@ def test_prepare_textgr_nz_weights_pads_combined_down_rows_to_16_multiple():
             sys.modules.pop("torch_npu", None)
         else:
             sys.modules["torch_npu"] = prev_mod
+
+
+def test_textgr_persistent_eligibility_and_prefill_crossover():
+    """Verify opt-in persistent kernel eligibility guards and prefill crossover boundaries."""
+    hc_pers = Path(__file__).resolve().parents[3] / "vllm_ascend/ops/triton/qwen4_exp/hc_persistent.py"
+    parsed = ast.parse(hc_pers.read_text(encoding="utf-8")).body
+    funcs = [
+        n
+        for n in parsed
+        if isinstance(n, (ast.Assign, ast.FunctionDef))
+        and (
+            isinstance(n, ast.Assign)
+            or n.name
+            in {
+                "_is_power_of_two",
+                "can_use_hc_persistent_norm",
+                "can_use_hc_persistent_down_silu",
+                "can_use_hc_persistent_gate_mix",
+            }
+        )
+    ]
+    scope = {"torch": torch}
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), str(hc_pers), "exec"), scope)
+
+    class _FakeNpu:
+        def __init__(self, shape, strides=None, contig=True):
+            self.device = SimpleNamespace(type="npu")
+            self.shape = shape
+            self.ndim = len(shape)
+            self._strides = strides or (shape[-1] if len(shape) == 2 else 1, 1)
+            self._contig = contig
+
+        def stride(self, dim):
+            return self._strides[dim]
+
+        def is_contiguous(self):
+            return self._contig
+
+        def numel(self):
+            p = 1
+            for s in self.shape:
+                p *= s
+            return p
+
+    w = _FakeNpu((8192,))
+    inj = _FakeNpu((64, 4))
+    assert scope["can_use_hc_persistent_norm"](_FakeNpu((64, 8192)), w, 4, inj) is True
+    assert scope["can_use_hc_persistent_norm"](_FakeNpu((15, 8192)), w, 4, _FakeNpu((15, 4))) is False
+    assert scope["can_use_hc_persistent_norm"](_FakeNpu((64, 8192)), w, 8, inj) is False
+    assert scope["can_use_hc_persistent_norm"](torch.ones((64, 8192)), torch.ones(8192), 4, None) is False
+    assert scope["can_use_hc_persistent_down_silu"](_FakeNpu((2048, 272)), 256, 4) is True
+    assert scope["can_use_hc_persistent_down_silu"](_FakeNpu((8, 272)), 256, 4) is False
+    assert scope["can_use_hc_persistent_gate_mix"](_FakeNpu((2048, 8192)), _FakeNpu((2048, 8192)), 4) is True
+    assert scope["can_use_hc_persistent_gate_mix"](_FakeNpu((8, 8192)), _FakeNpu((8, 8192)), 4) is False

@@ -56,6 +56,26 @@
       "sunset_condition": "Remove opt-in gate once vllm-ascend#27242 merges into base release.",
       "status": "approved_upstream_pending_merge"
     },
+    "hc_decomposed_persistent": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT",
+      "legacy_aliases": [],
+      "serving_value": "Persistent contiguous-slice Triton-Ascend kernels pinning RMSNorm gamma in AIV UB (1.35x-1.76x in NPU graph decode N>=16, 1.30x-1.53x in large eager prefill N>=2048 on Atlas A5).",
+      "upstream_pr": "pending_upstream_pr_textgr_persistent",
+      "upstream_replacement": "Upstream persistent Triton-Ascend TextGR kernels in hc_persistent.py",
+      "sunset_condition": "Remove opt-in gate once persistent TextGR kernels become default on A5/A3.",
+      "status": "active_optin_candidate"
+    },
+    "hc_decomposed_prefill_min_rows": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS",
+      "legacy_aliases": [],
+      "serving_value": "Minimum eager prefill row count (e.g. 2048 on A5) routing large prefill chunks to persistent decomposed FRACTAL_NZ TextGR while keeping 1..2047 eager batches on stock CANN op.",
+      "upstream_pr": "pending_upstream_pr_textgr_persistent",
+      "upstream_replacement": "HardwareProfile per-arch TextGR prefill crossover threshold",
+      "sunset_condition": "Retire env override once hardware profiles carry prefill crossover thresholds.",
+      "status": "active_optin_candidate"
+    },
     "mtp_buf_outside_compile": {
       "domain": "speculative_mtp",
       "canonical_env": "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE",

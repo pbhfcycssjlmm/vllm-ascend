@@ -93,6 +93,8 @@ env_variables: dict[str, Callable[[], Any]] = {
     # Unified Qwen4-35B-A3B opt-in feature flags (default OFF, registered in opt_config.py)
     "VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS", None),
     "VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH", "0") == "1",
+    "VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT", "0") == "1",
+    "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS", "0"),
     "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": lambda: os.getenv("VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE", "0") == "1",
     "VLLM_ASCEND_FUSED_SHARED_GATE": lambda: os.getenv("VLLM_ASCEND_FUSED_SHARED_GATE", "0") == "1",
     "VLLM_ASCEND_TRITON_QSA_META": lambda: os.getenv("VLLM_ASCEND_TRITON_QSA_META", "0") == "1",
