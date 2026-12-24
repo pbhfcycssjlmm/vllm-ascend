@@ -11,9 +11,9 @@ existing launch commands.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-import os
 from typing import Literal
 
 FeatureKind = Literal["bool", "int", "str", "cli"]
@@ -320,7 +320,23 @@ def hc_decomposed_persistent(env: Mapping[str, str] | None = None) -> bool:
 
 
 def hc_decomposed_prefill_min_rows(env: Mapping[str, str] | None = None) -> int:
-    return int(get_feature_value("hc_decomposed_prefill_min_rows", env=env))
+    """Resolve eager prefill TextGR threshold: explicit env override -> HardwareProfile."""
+    spec = FEATURE_REGISTRY["hc_decomposed_prefill_min_rows"]
+    raw = _raw_env_value(spec.canonical_env, spec.aliases, env=env)
+    if raw is not None:
+        return _parse_nonneg_int(raw, default=0)
+    if not hc_decomposed_persistent(env=env):
+        return 0
+    try:
+        from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+
+        profile = get_current_hardware_profile()
+        if not profile.supports(HardwareCapability.QWEN4EXP_HC_PERSISTENT_KERNELS):
+            return 0
+        threshold = profile.qwen4exp_hc_persistent_prefill_min_rows
+        return max(0, int(threshold)) if threshold is not None else 0
+    except Exception:
+        return 0
 
 
 def hc_decomposed_enabled(env: Mapping[str, str] | None = None) -> bool:
