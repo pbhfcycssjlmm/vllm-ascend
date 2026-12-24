@@ -6,7 +6,11 @@ import torch
 from vllm.triton_utils import HAS_TRITON, tl, triton
 
 from vllm_ascend.ops.triton.qwen4_exp.qsa import _qsa_indexer_div
-from vllm_ascend.ops.triton.triton_utils import extract_slice, get_vectorcore_num, insert_slice
+from vllm_ascend.ops.triton.triton_utils import (
+    extract_slice,
+    get_vectorcore_num,  # noqa: F401
+    insert_slice,
+)
 
 # QSA ratio-4 keys use a NeoX rotary prefix and an unrotated suffix.
 _COMPRESS_RATIO = 4
