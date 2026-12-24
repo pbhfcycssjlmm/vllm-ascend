@@ -224,9 +224,7 @@ def split_qkv_rmsnorm_mrope_kernel(
                 index_q_offset = index_projection_ptr + token_id * INDEX_INPUT_ROW_SIZE
             else:
                 index_q_offset = in_q_offset + Q_SIZE + GATE_SIZE + 2 * KV_SIZE
-            index_q_tensor = (
-                tl.load(index_q_offset + iq_ar).to(tl.float32).reshape(NUM_INDEX_Q_HEADS, INDEX_HEAD_SIZE)
-            )
+            index_q_tensor = tl.load(index_q_offset + iq_ar).to(tl.float32).reshape(NUM_INDEX_Q_HEADS, INDEX_HEAD_SIZE)
             index_k_tensor = tl.load(index_q_offset + INDEX_Q_SIZE + ik_ar)
             tl.store(out_index_k_ptr + token_id * INDEX_K_SIZE + ik_ar, index_k_tensor)
 
