@@ -219,12 +219,12 @@ def _compress_qsa_groups_norm_mrope_store_segments_kernel(
 
                 n_lo = extract_slice(normed, offsets=(0,), sizes=(HALF_ROPE,), strides=(1,)).to(tl.float32)
                 n_hi = extract_slice(normed, offsets=(HALF_ROPE,), sizes=(HALF_ROPE,), strides=(1,)).to(tl.float32)
-                r_lo = (
-                    (n_lo * cos).to(tl.bfloat16).to(tl.float32) - (n_hi * sin).to(tl.bfloat16).to(tl.float32)
-                ).to(tl.bfloat16)
-                r_hi = (
-                    (n_hi * cos).to(tl.bfloat16).to(tl.float32) + (n_lo * sin).to(tl.bfloat16).to(tl.float32)
-                ).to(tl.bfloat16)
+                r_lo = ((n_lo * cos).to(tl.bfloat16).to(tl.float32) - (n_hi * sin).to(tl.bfloat16).to(tl.float32)).to(
+                    tl.bfloat16
+                )
+                r_hi = ((n_hi * cos).to(tl.bfloat16).to(tl.float32) + (n_lo * sin).to(tl.bfloat16).to(tl.float32)).to(
+                    tl.bfloat16
+                )
                 out_bf16 = insert_slice(normed, r_lo, offsets=(0,), sizes=(HALF_ROPE,), strides=(1,))
                 out_bf16 = insert_slice(out_bf16, r_hi, offsets=(HALF_ROPE,), sizes=(HALF_ROPE,), strides=(1,))
 
