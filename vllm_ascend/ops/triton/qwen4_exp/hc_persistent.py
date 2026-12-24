@@ -154,10 +154,12 @@ def _hc_down_silu_inject_persistent_kernel(
     while t < t_end:
         r = t * ROWS_STEP + tl.arange(0, ROWS_STEP)
         rmask = r < rows
-        d_lr = tl.load(down_ptr + r[:, None] * s_d + c_lr[None, :], mask=rmask[:, None], other=0.0).to(tl.float32) / HC_COUNT
+        d_lr = tl.load(down_ptr + r[:, None] * s_d + c_lr[None, :], mask=rmask[:, None], other=0.0).to(tl.float32)
+        d_lr = d_lr / HC_COUNT
         tl.store(act_ptr + r[:, None] * LOWRANK + c_lr[None, :], d_lr * tl.sigmoid(d_lr), mask=rmask[:, None])
         hmask = rmask[:, None] & (c_hc[None, :] < HC_COUNT)
-        d_hc = tl.load(down_ptr + r[:, None] * s_d + (LOWRANK + c_hc[None, :]), mask=hmask, other=0.0).to(tl.float32) / HC_COUNT
+        d_hc = tl.load(down_ptr + r[:, None] * s_d + (LOWRANK + c_hc[None, :]), mask=hmask, other=0.0).to(tl.float32)
+        d_hc = d_hc / HC_COUNT
         tl.store(inj_ptr + r[:, None] * HC_COUNT + c_hc[None, :], 2.0 * tl.sigmoid(d_hc), mask=hmask)
         t += 1
 
