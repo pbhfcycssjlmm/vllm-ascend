@@ -87,27 +87,26 @@ def _hc_combine_final_norm_persistent_kernel(
     r_end = tl.minimum(r_start + per, rows)
     if r_start >= r_end:
         return
-    inner = tl.arange(0, GROUP_DIM)
-    g0 = 1.0 + tl.load(w_ptr + inner).to(tl.float32)
-    g1 = g0 if WEIGHT_SHARED else (1.0 + tl.load(w_ptr + GROUP_DIM + inner).to(tl.float32))
-    g2 = g0 if WEIGHT_SHARED else (1.0 + tl.load(w_ptr + 2 * GROUP_DIM + inner).to(tl.float32))
-    g3 = g0 if WEIGHT_SHARED else (1.0 + tl.load(w_ptr + 3 * GROUP_DIM + inner).to(tl.float32))
+    s_idx = tl.arange(0, 4)[:, None]
+    c_idx = tl.arange(0, GROUP_DIM)[None, :]
+    off2d = s_idx * GROUP_DIM + c_idx
+    if WEIGHT_SHARED:
+        g2d = 1.0 + tl.load(w_ptr + c_idx).to(tl.float32)
+    else:
+        g2d = 1.0 + tl.load(w_ptr + off2d).to(tl.float32)
     r = r_start
     while r < r_end:
-        blk = tl.load(blk_ptr + r * s_blk + inner).to(tl.float32)
-        for s in tl.static_range(4):
-            off = s * GROUP_DIM + inner
-            res = tl.load(res_ptr + r * s_res + off).to(tl.float32)
-            if HAS_INJECTION:
-                sc = tl.load(inj_ptr + r * s_inj + s).to(tl.float32)
-                merged = (res + blk * sc).to(comb_ptr.dtype.element_ty)
-            else:
-                merged = (res + blk).to(comb_ptr.dtype.element_ty)
-            tl.store(comb_ptr + r * s_comb + off, merged)
-            vals = merged.to(tl.float32)
-            inv_rms = tl.rsqrt(tl.sum(vals * vals) / GROUP_DIM + EPS)
-            g = g0 if s == 0 else (g1 if s == 1 else (g2 if s == 2 else g3))
-            tl.store(norm_ptr + r * s_norm + off, vals * inv_rms * g)
+        blk = tl.load(blk_ptr + r * s_blk + c_idx).to(tl.float32)
+        res = tl.load(res_ptr + r * s_res + off2d).to(tl.float32)
+        if HAS_INJECTION:
+            sc = tl.load(inj_ptr + r * s_inj + s_idx).to(tl.float32)
+            merged = (res + blk * sc).to(comb_ptr.dtype.element_ty)
+        else:
+            merged = (res + blk).to(comb_ptr.dtype.element_ty)
+        tl.store(comb_ptr + r * s_comb + off2d, merged)
+        vals = merged.to(tl.float32)
+        inv_rms = tl.rsqrt(tl.sum(vals * vals, axis=1)[:, None] / GROUP_DIM + EPS)
+        tl.store(norm_ptr + r * s_norm + off2d, vals * inv_rms * g2d)
         r += 1
 
 
@@ -123,19 +122,18 @@ def _grouped_gemma_rmsnorm_persistent_kernel(
     r_end = tl.minimum(r_start + per, rows)
     if r_start >= r_end:
         return
-    inner = tl.arange(0, GROUP_DIM)
-    g0 = 1.0 + tl.load(w_ptr + inner).to(tl.float32)
-    g1 = g0 if WEIGHT_SHARED else (1.0 + tl.load(w_ptr + GROUP_DIM + inner).to(tl.float32))
-    g2 = g0 if WEIGHT_SHARED else (1.0 + tl.load(w_ptr + 2 * GROUP_DIM + inner).to(tl.float32))
-    g3 = g0 if WEIGHT_SHARED else (1.0 + tl.load(w_ptr + 3 * GROUP_DIM + inner).to(tl.float32))
+    s_idx = tl.arange(0, 4)[:, None]
+    c_idx = tl.arange(0, GROUP_DIM)[None, :]
+    off2d = s_idx * GROUP_DIM + c_idx
+    if WEIGHT_SHARED:
+        g2d = 1.0 + tl.load(w_ptr + c_idx).to(tl.float32)
+    else:
+        g2d = 1.0 + tl.load(w_ptr + off2d).to(tl.float32)
     r = r_start
     while r < r_end:
-        for s in tl.static_range(4):
-            off = s * GROUP_DIM + inner
-            vals = tl.load(x_ptr + r * s_x + off).to(tl.float32)
-            inv_rms = tl.rsqrt(tl.sum(vals * vals) / GROUP_DIM + EPS)
-            g = g0 if s == 0 else (g1 if s == 1 else (g2 if s == 2 else g3))
-            tl.store(out_ptr + r * s_out + off, vals * inv_rms * g)
+        vals = tl.load(x_ptr + r * s_x + off2d).to(tl.float32)
+        inv_rms = tl.rsqrt(tl.sum(vals * vals, axis=1)[:, None] / GROUP_DIM + EPS)
+        tl.store(out_ptr + r * s_out + off2d, vals * inv_rms * g2d)
         r += 1
 
 
