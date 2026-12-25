@@ -118,6 +118,19 @@ class TestQwen4OptRegistryAndLifecycle(unittest.TestCase):
 
     def test_hc_decomposed_threshold_resolution(self) -> None:
         self.assertEqual(self.opt.hc_decomposed_max_rows({}), 256)
+
+    def test_envs_py_registers_all_canonical_lifecycle_flags(self) -> None:
+        envs_src = (REPO_ROOT / "vllm_ascend" / "envs.py").read_text(encoding="utf-8")
+        feats = self.manifest.get("features", {})
+        items = feats.values() if isinstance(feats, dict) else feats
+        for feat in items:
+            canonical = feat.get("canonical_env") or ""
+            if canonical.startswith("VLLM_ASCEND_"):
+                self.assertIn(
+                    f'"{canonical}"',
+                    envs_src,
+                    f"Canonical flag {canonical} from FEATURE_LIFECYCLE.json missing in vllm_ascend/envs.py",
+                )
         self.assertEqual(self.opt.hc_decomposed_max_rows({"O36_HC_DECOMPOSED_ACLGRAPH": "1"}), 256)
         self.assertEqual(self.opt.hc_decomposed_max_rows({"VLLM_ASCEND_HC_DECOMPOSED_MAX_ROWS": "1024"}), 1024)
         self.assertEqual(

@@ -96,7 +96,7 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT", "0") == "1",
     "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS", "0"),
     "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": lambda: os.getenv("VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE", "0") == "1",
-    "VLLM_ASCEND_TRITON_QSA_META": lambda: os.getenv("VLLM_ASCEND_TRITON_QSA_META", "0") == "1",
+    "VLLM_ASCEND_QSA_META_TRITON": lambda: os.getenv("VLLM_ASCEND_QSA_META_TRITON", "0") == "1",
     "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE": lambda: os.getenv("VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE", "0") == "1",
     "VLLM_ASCEND_MTP_W8A8_LM_HEAD": lambda: os.getenv("VLLM_ASCEND_MTP_W8A8_LM_HEAD", "0") == "1",
     "VLLM_ASCEND_MTP_W8A8_MOE": lambda: os.getenv("VLLM_ASCEND_MTP_W8A8_MOE", "0") == "1",
@@ -106,7 +106,7 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_PINNED_SLAB_PACK": lambda: os.getenv("VLLM_ASCEND_PINNED_SLAB_PACK", "0") == "1",
     "VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN": lambda: os.getenv("VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN", "0") == "1",
     "VLLM_ASCEND_MOONCAKE_KV_BOTH": lambda: os.getenv("VLLM_ASCEND_MOONCAKE_KV_BOTH", "0") == "1",
-    "VLLM_ASCEND_GLC_SLEEP_NZ": lambda: os.getenv("VLLM_ASCEND_GLC_SLEEP_NZ", "0") == "1",
+    "VLLM_ASCEND_LEVEL1_NZ_SLEEP": lambda: os.getenv("VLLM_ASCEND_LEVEL1_NZ_SLEEP", "0") == "1",
     "VLLM_ASCEND_FORCE_FA3": lambda: os.getenv("VLLM_ASCEND_FORCE_FA3", "0") == "1",
 }
 
