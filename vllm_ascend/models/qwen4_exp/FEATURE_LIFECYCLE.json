@@ -20,7 +20,7 @@
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_GDN_PREFILL_FUSED_QKV_NORM",
       "legacy_aliases": [],
-      "serving_value": "Single persistent Triton kernel replacing 5-kernel GDN prefill Q/K/V transpose + L2-norm preprocessing (bitwise exact, 4.9x at T=64..2048, 3.9x at T=4096, 1.33x at T=8192 on Atlas A3).",
+      "serving_value": "Single persistent Triton kernel replacing 5-kernel Q/K/V transpose + L2-norm preprocessing on the _chunk_gated_delta_rule_fused (torch_npu.npu_chunk_gated_delta_rule) path (bitwise exact, 4.9x at T=64..2048, 3.9x at T=4096, 1.33x at T=8192 on Atlas A3; bypassed when Phase-6 fla_npu DeviceOperator.fla_gdn_prefill is active).",
       "upstream_pr": "pending_e2e_certification",
       "upstream_replacement": "Fused persistent Triton Q/K/V transpose + L2-norm in AscendGatedDeltaNetAttention._chunk_gated_delta_rule_fused",
       "sunset_condition": "Remove opt-in gate once fused QKV+L2norm is enabled by default upstream.",
