@@ -48,6 +48,16 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         affects_compile=False,
         description="Boundary-only transpose with state_v_first=False for FLA GDN prefill.",
     ),
+    "gdn_prefill_fused_qkv_norm": OptFeatureSpec(
+        key="gdn_prefill_fused_qkv_norm",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_GDN_PREFILL_FUSED_QKV_NORM",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="Fused persistent Triton Q/K/V transpose + L2-norm for fused CANN GDN prefill.",
+    ),
     "qsa_metadata_triton": OptFeatureSpec(
         key="qsa_metadata_triton",
         domain="kernels",
@@ -282,6 +292,10 @@ def is_enabled(key: str, env: Mapping[str, str] | None = None) -> bool:
 
 def gdn_prefill_vfirst_false(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("gdn_prefill_vfirst_false", env=env))
+
+
+def gdn_prefill_fused_qkv_norm(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("gdn_prefill_fused_qkv_norm", env=env))
 
 
 def qsa_metadata_triton(env: Mapping[str, str] | None = None) -> bool:

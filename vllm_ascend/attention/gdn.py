@@ -505,9 +505,24 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             o: ``[1, T, Nv, Dv]`` and final_state: ``[N, Nv, Dv, Dk]``.
         """
         # TND layout: drop the leading batch dim (batch size is always 1 here).
-        q = l2norm_fwd(q.contiguous()).squeeze(0).contiguous()  # [T, Nk, Dk]
-        k = l2norm_fwd(k.contiguous()).squeeze(0).contiguous()  # [T, Nk, Dk]
-        v = v.squeeze(0).contiguous()  # [T, Nv, Dv]
+        from vllm_ascend.models.qwen4_exp.opt_config import gdn_prefill_fused_qkv_norm
+
+        if gdn_prefill_fused_qkv_norm():
+            from vllm_ascend.ops.triton.qwen4_exp.fused_gdn_qkv_l2norm import (
+                can_use_fused_gdn_prefill_qkv_l2norm,
+                fused_gdn_prefill_qkv_l2norm,
+            )
+
+            if can_use_fused_gdn_prefill_qkv_l2norm(q, k, v):
+                q, k, v = fused_gdn_prefill_qkv_l2norm(q, k, v)
+            else:
+                q = l2norm_fwd(q.contiguous()).squeeze(0).contiguous()  # [T, Nk, Dk]
+                k = l2norm_fwd(k.contiguous()).squeeze(0).contiguous()  # [T, Nk, Dk]
+                v = v.squeeze(0).contiguous()  # [T, Nv, Dv]
+        else:
+            q = l2norm_fwd(q.contiguous()).squeeze(0).contiguous()  # [T, Nk, Dk]
+            k = l2norm_fwd(k.contiguous()).squeeze(0).contiguous()  # [T, Nk, Dk]
+            v = v.squeeze(0).contiguous()  # [T, Nv, Dv]
         g = g.squeeze(0).to(torch.float32).contiguous()  # [T, Nv]
         beta = beta.squeeze(0).to(v.dtype).contiguous()  # [T, Nv]
 
