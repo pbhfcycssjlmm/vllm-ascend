@@ -375,6 +375,11 @@ class AscendTextGatedResidual(GatedResidual):
 
     def prepare_textgr_nz_weights(self) -> bool:
         """Build an immutable BF16 NZ pair for the A3 decomposed backend."""
+        import os as _os
+
+        if _os.getenv("VLLM_ASCEND_SKIP_TEXTGR_NZ", "0") == "1":
+            self._textgr_nz_down = self._textgr_nz_up = None
+            return False
         if not self._textgr_enabled or self._textgr_up is None:
             self._textgr_nz_down = self._textgr_nz_up = None
             return False

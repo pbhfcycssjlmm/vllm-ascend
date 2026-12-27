@@ -540,10 +540,19 @@ class MooncakeBaseConnectorScheduler:
             elif any(isinstance(spec, MambaSpec) for spec in group_specs):
                 # RecoverSSM stores its whole verify window in one state page,
                 # so draft tokens do not imply extra checkpoint blocks.
-                num_speculative_blocks = max(
-                    spec.num_speculative_blocks for spec in group_specs if isinstance(spec, MambaSpec)
+                mamba_specs = [spec for spec in group_specs if isinstance(spec, MambaSpec)]
+                num_speculative_blocks = max(spec.num_speculative_blocks for spec in mamba_specs)
+                state_blocks = blocks[:-num_speculative_blocks] if num_speculative_blocks else blocks
+                has_prefill_ckpt = any(
+                    getattr(spec, "enable_prefix_caching", False)
+                    and getattr(spec, "num_prefill_checkpoint_blocks", 0) > 0
+                    for spec in mamba_specs
                 )
-                transfer_block_ids.append(blocks[:-num_speculative_blocks] if num_speculative_blocks else blocks)
+                if has_prefill_ckpt:
+                    # Keep only the terminal state page (upstream PR #26460).
+                    transfer_block_ids.append(state_blocks[-1:])
+                else:
+                    transfer_block_ids.append(state_blocks)
             else:
                 # Indexer CP shards storage within a logical block. Only
                 # ordinary DCP multiplies the scheduler block's token span.

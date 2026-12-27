@@ -1092,6 +1092,8 @@ class BaseDeviceAdaptor:
         scale: float,
         prebuilt_meta,
         fused_fwd,
+        *,
+        disable_recompute: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the A2/A3 Phase6 FLA NPU GDN prefill kernel."""
         # l2norm is done inside the kernel (use_qk_l2norm_in_kernel=True),
@@ -1136,7 +1138,7 @@ class BaseDeviceAdaptor:
             use_qk_l2norm_in_kernel=True,
             use_beta_sigmoid_in_kernel=False,
             allow_neg_eigval=False,
-            disable_recompute=False,
+            disable_recompute=disable_recompute,
             state_v_first=use_vfirst,
         )
         if not use_vfirst:
@@ -2299,6 +2301,8 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
         scale: float,
         prebuilt_meta,
         fused_fwd,
+        *,
+        disable_recompute: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the A5 arch35 FLA NPU GDN prefill kernel."""
         use_chunk32 = get_current_hardware_profile().supports(HardwareCapability.FLA_GDN_PREFILL_CHUNK32)
