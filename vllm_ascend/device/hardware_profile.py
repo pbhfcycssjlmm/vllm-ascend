@@ -511,6 +511,7 @@ _HARDWARE_PROFILES: Mapping[AscendDeviceType, HardwareProfile] = MappingProxyTyp
             flash_attn_npu_3_models=frozenset(
                 {FlashAttentionNpu3Model.MINIMAX, FlashAttentionNpu3Model.QWEN, FlashAttentionNpu3Model.QWEN3}
             ),
+            qwen4exp_hc_persistent_prefill_min_rows=2048,
             attention_backend_family=AttentionBackendFamily.STANDARD,
             cpu_binding_mode=CPUBindingMode.GLOBAL_SLICE,
             default_worker_cls=_DEFAULT_WORKER_CLS,
@@ -532,6 +533,7 @@ _HARDWARE_PROFILES: Mapping[AscendDeviceType, HardwareProfile] = MappingProxyTyp
                 HardwareCapability.MOE_DISPATCH_EXTRA_ARGS,
                 HardwareCapability.NPU_TOP_K_TOP_P,
                 HardwareCapability.QFA_INT8_PAGED_ATTENTION,
+                HardwareCapability.QWEN4EXP_HC_PERSISTENT_KERNELS,
             },
         ),
         AscendDeviceType._310P: HardwareProfile(

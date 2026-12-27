@@ -60,7 +60,7 @@
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS",
       "legacy_aliases": [],
-      "serving_value": "Optional override for eager prefill TextGR threshold; when unset and persistent mode is enabled, HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (A5=2048, uncalibrated=None) supplies the family-calibrated crossover.",
+      "serving_value": "Optional override for eager prefill TextGR threshold; when unset and persistent mode is enabled, HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (A3/A5=2048, uncalibrated=None) supplies the family-calibrated crossover.",
       "upstream_pr": "vllm-project/vllm-ascend#28171",
       "upstream_replacement": "HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (vllm-project/vllm-ascend#28171)",
       "sunset_condition": "Retire env override once vllm-ascend#28171 HardwareProfile fields land in base release.",

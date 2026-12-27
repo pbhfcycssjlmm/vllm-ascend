@@ -97,6 +97,7 @@ _EXPECTED_CAPABILITIES = {
         HardwareCapability.MOE_DISPATCH_EXTRA_ARGS,
         HardwareCapability.NPU_TOP_K_TOP_P,
         HardwareCapability.QWEN4EXP_HC_GATE_MIX_ROW_BLOCK,
+        HardwareCapability.QWEN4EXP_HC_PERSISTENT_KERNELS,
         HardwareCapability.FUSED_CATEGORICAL_SAMPLING,
     },
     AscendDeviceType._310P: frozenset(
@@ -357,7 +358,7 @@ def test_qwen4exp_hc_gate_mix_row_block_threshold(device_type, expected_min_rows
     "device_type,expected_min_rows",
     [
         (AscendDeviceType.A2, None),
-        (AscendDeviceType.A3, None),
+        (AscendDeviceType.A3, 2048),
         (AscendDeviceType.A5, 2048),
         (AscendDeviceType.A6, None),
         (AscendDeviceType._310P, None),
