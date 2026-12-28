@@ -428,6 +428,10 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
         "vllm_ascend/models/qwen4_exp/model.py",
         "vllm_ascend/models/qwen4_exp/mtp.py",
         "vllm_ascend/models/qwen4_exp/qsa.py",
+        "vllm_ascend/models/qwen4_exp/lightning_indexer.py",
+        "vllm_ascend/attention/gdn.py",
+        "vllm_ascend/attention/gdn_attn_builder.py",
+        "vllm_ascend/ops/gdn_checkpoint.py",
         "vllm_ascend/ops/fused_moe/routed_experts.py",
         "vllm_ascend/worker/v2/spec_decode/mtp/speculator.py",
         "vllm_ascend/distributed/kv_transfer/kv_pool/kv_offload/native/offloading_connector.py",
@@ -450,13 +454,63 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
     )
 
     def test_py_compile_all_touched_python_files(self) -> None:
+        import re
+        import shutil
+        import subprocess
         import tempfile
+
+        py310_re = re.compile(
+            r"^\s*(?:match\s+.+:|case\s+.+:|except\*\s+|type\s+[A-Za-z_]\w*\s*=|with\s*\()"
+        )
+        py310_exe: str | None = None
+        if sys.version_info < (3, 10):
+            for name in ("python3.13", "python3.12", "python3.11", "python3.10"):
+                cand = shutil.which(name)
+                if cand:
+                    chk = subprocess.run(
+                        [cand, "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"],
+                        capture_output=True,
+                        check=False,
+                    )
+                    if chk.returncode == 0:
+                        py310_exe = cand
+                        break
 
         with tempfile.TemporaryDirectory() as tmpdir:
             for idx, rel_path in enumerate(self.TOUCHED_PY_FILES):
                 full_path = REPO_ROOT / rel_path
                 self.assertTrue(full_path.exists(), f"Missing touched file: {rel_path}")
-                py_compile.compile(str(full_path), cfile=str(Path(tmpdir) / f"f_{idx}.pyc"), doraise=True)
+                cfile = str(Path(tmpdir) / f"f_{idx}.pyc")
+                try:
+                    py_compile.compile(str(full_path), cfile=cfile, doraise=True)
+                except py_compile.PyCompileError as exc:
+                    if sys.version_info >= (3, 10):
+                        raise
+                    if py310_exe is not None:
+                        res = subprocess.run(
+                            [
+                                py310_exe,
+                                "-c",
+                                "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+                                str(full_path),
+                                cfile,
+                            ],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(res.returncode, 0, f"Py3.10+ compile failed for {rel_path}: {res.stderr}")
+                        continue
+                    src_lines = full_path.read_text(encoding="utf-8").splitlines()
+                    m_line = re.search(r"\bline\s+(\d+)\b", str(exc))
+                    lineno = int(m_line.group(1)) if m_line else None
+                    window = (
+                        src_lines[max(0, lineno - 2) : min(len(src_lines), lineno + 1)]
+                        if lineno is not None and 1 <= lineno <= len(src_lines)
+                        else []
+                    )
+                    if not any(py310_re.search(ln) for ln in window + str(exc).splitlines()):
+                        raise
 
     def test_no_legacy_monkey_patch_folders_exist(self) -> None:
         self.assertFalse((REPO_ROOT / "qwen4_a5_opt").exists(), "Legacy qwen4_a5_opt/ must be removed")
@@ -490,7 +544,10 @@ class TestGdnVfirstHardwareProfileAndQsaMetaGuard(unittest.TestCase):
         self.assertEqual(hw_src.count("HardwareCapability.FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE"), 1)
 
         dev_op_path = REPO_ROOT / "vllm_ascend" / "device" / "device_op.py"
-        tree = ast.parse(dev_op_path.read_text(encoding="utf-8"), filename=str(dev_op_path))
+        dev_op_src = dev_op_path.read_text(encoding="utf-8")
+        # Enforce zero runtime device -> models layer inversion in _should_use_gdn_state_v_first.
+        self.assertNotIn("vllm_ascend.models.qwen4_exp", dev_op_src)
+        tree = ast.parse(dev_op_src, filename=str(dev_op_path))
         fn_node = next(
             n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_should_use_gdn_state_v_first"
         )
@@ -523,6 +580,15 @@ class TestGdnVfirstHardwareProfileAndQsaMetaGuard(unittest.TestCase):
         with patch.dict("os.environ", {"VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": "0"}, clear=False):
             supported["flag"] = True
             self.assertTrue(fn(cu, chunks))
+        # Legacy alias remains backward-compatible when canonical env is absent.
+        with patch.dict("os.environ", {"O27F_GDN_PREFILL_VFIRST_FALSE": "1"}, clear=False):
+            os_env_bak = sys.modules["os"].environ.pop("VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE", None)
+            try:
+                supported["flag"] = True
+                self.assertFalse(fn(cu, chunks))
+            finally:
+                if os_env_bak is not None:
+                    sys.modules["os"].environ["VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE"] = os_env_bak
 
     def test_qsa_meta_dummy_padding_bounds_guard_stdlib(self) -> None:
         qsa_path = REPO_ROOT / "vllm_ascend" / "ops" / "triton" / "qwen4_exp" / "qsa_meta.py"

@@ -70,9 +70,9 @@ def _mistral_ssmax(query: torch.Tensor, ssmax: SSMaxInputs) -> torch.Tensor:
 
 def _should_use_gdn_state_v_first(cu_seqlens, chunk_indices) -> bool:
     """Return True for Stock state_v_first=True, or False when opt-in crossover triggers."""
-    from vllm_ascend.models.qwen4_exp.opt_config import gdn_prefill_vfirst_false
+    from vllm_ascend import envs
 
-    if not gdn_prefill_vfirst_false():
+    if not envs.VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE:
         return True
     if not get_current_hardware_profile().supports(HardwareCapability.FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE):
         return True

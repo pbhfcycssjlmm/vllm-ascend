@@ -42,6 +42,16 @@ def _bool_env(name: str, default: bool) -> bool:
     raise ValueError(f"Invalid value for environment variable {name}: {raw!r}. Expected '0' or '1'.")
 
 
+def _gdn_prefill_vfirst_false_env() -> bool:
+    """Resolve GDN prefill state_v_first=False opt-in flag (canonical + legacy alias)."""
+    raw = os.getenv("VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE")
+    if raw is None:
+        raw = os.getenv("O27F_GDN_PREFILL_VFIRST_FALSE")
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 # The begin-* and end* here are used by the documentation generator
 # to extract the used env vars.
 
@@ -95,7 +105,7 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_ACLGRAPH", "0") == "1",
     "VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT", "0") == "1",
     "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS", "0"),
-    "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": lambda: os.getenv("VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE", "0") == "1",
+    "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": _gdn_prefill_vfirst_false_env,
     "VLLM_ASCEND_GDN_PREFILL_FUSED_QKV_NORM": lambda: os.getenv("VLLM_ASCEND_GDN_PREFILL_FUSED_QKV_NORM", "0") == "1",
     "VLLM_ASCEND_QSA_META_TRITON": lambda: os.getenv("VLLM_ASCEND_QSA_META_TRITON", "0") == "1",
     "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE": lambda: os.getenv("VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE", "0") == "1",
