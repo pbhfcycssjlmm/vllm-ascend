@@ -76,7 +76,7 @@ def _should_use_gdn_state_v_first(cu_seqlens, chunk_indices) -> bool:
         return True
     # chunk_indices is a flat 1D [seq_id, chunk_id] pair sequence (2 entries per chunk).
     num_chunks = (len(chunk_indices) // 2) if chunk_indices is not None else 0
-    num_seqs = (len(cu_seqlens) - 1) if cu_seqlens is not None else 0
+    num_seqs = max(len(cu_seqlens) - 1, 0) if cu_seqlens is not None else 0
     return not (num_chunks >= 8 and num_chunks > 2 * num_seqs)
 
 
@@ -1114,13 +1114,16 @@ class BaseDeviceAdaptor:
         cu_seqlens = prebuilt_meta.cu_seqlens_host
         chunk_indices = prebuilt_meta.chunk_indices_chunk64_host
         keep_meta = prebuilt_meta.keep_meta
-        initial_state_kern = initial_state
         if keep_meta is not None:
             cu_seqlens = prebuilt_meta.cu_seqlens_kern
-            initial_state_kern = initial_state[keep_meta]
 
         use_vfirst = _should_use_gdn_state_v_first(cu_seqlens, chunk_indices)
-        init_kern = initial_state_kern if use_vfirst else initial_state_kern.transpose(-1, -2).contiguous()
+        if use_vfirst:
+            init_kern = initial_state[keep_meta] if keep_meta is not None else initial_state
+        elif keep_meta is not None:
+            init_kern = initial_state.transpose(-2, -1)[keep_meta]
+        else:
+            init_kern = initial_state.transpose(-2, -1).contiguous()
         output, final_state, *_ = fused_fwd(
             q,
             k,
@@ -1142,11 +1145,13 @@ class BaseDeviceAdaptor:
             state_v_first=use_vfirst,
         )
         if not use_vfirst:
-            final_state = final_state.transpose(-1, -2).contiguous()
+            final_state = final_state.transpose(-2, -1)
         if keep_meta is not None:
             full_final_state = initial_state.clone()
             full_final_state[keep_meta] = final_state
             final_state = full_final_state
+        elif not use_vfirst:
+            final_state = final_state.contiguous()
         return output, final_state
 
     @staticmethod
@@ -2323,10 +2328,8 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
 
         cu_seqlens = prebuilt_meta.cu_seqlens_host
         keep_meta = prebuilt_meta.keep_meta
-        initial_state_kern = initial_state
         if keep_meta is not None:
             cu_seqlens = prebuilt_meta.cu_seqlens_kern
-            initial_state_kern = initial_state[keep_meta]
 
         chunk_size = 32 if use_chunk32 else 64
         # Both descriptors use compacted sequence IDs and are shared by layers.
@@ -2339,7 +2342,12 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
         use_exp2 = not use_chunk32
         disable_recompute = not use_chunk32
         use_vfirst = _should_use_gdn_state_v_first(cu_seqlens, chunk_indices)
-        init_kern = initial_state_kern if use_vfirst else initial_state_kern.transpose(-1, -2).contiguous()
+        if use_vfirst:
+            init_kern = initial_state[keep_meta] if keep_meta is not None else initial_state
+        elif keep_meta is not None:
+            init_kern = initial_state.transpose(-2, -1)[keep_meta]
+        else:
+            init_kern = initial_state.transpose(-2, -1).contiguous()
         output, final_state, *_ = fused_fwd(
             q,
             k,
@@ -2361,11 +2369,13 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
             state_v_first=use_vfirst,
         )
         if not use_vfirst:
-            final_state = final_state.transpose(-1, -2).contiguous()
+            final_state = final_state.transpose(-2, -1)
         if keep_meta is not None:
             full_final_state = initial_state.clone()
             full_final_state[keep_meta] = final_state
             final_state = full_final_state
+        elif not use_vfirst:
+            final_state = final_state.contiguous()
         return output, final_state
 
     @staticmethod

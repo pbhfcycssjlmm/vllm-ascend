@@ -311,11 +311,11 @@ class AscendQwen4ExpMTP(upstream_mtp.Qwen4ExpMTP):
         top_tokens = maybe_get_trunc_top_tokens(self, hidden_states)
         if top_tokens is not None:
             return top_tokens
-        parent_fn = getattr(super(), "get_top_tokens", None)
-        if parent_fn is not None:
-            return parent_fn(hidden_states, spec_step_idx=spec_step_idx)
-        logits = self.compute_logits(hidden_states, spec_step_idx=spec_step_idx)
-        return torch.argmax(logits, dim=-1)
+        # Vocab-parallel argmax for greedy MTP drafting (PR #26964): per-rank
+        # LM-head projection + local argmax + O(2*tp) reduction instead of
+        # materializing and all-gathering full [N, vocab] logits.
+        del spec_step_idx
+        return self.logits_processor.get_top_tokens(self.lm_head, hidden_states)
 
     def embed_input_ids(
         self,
