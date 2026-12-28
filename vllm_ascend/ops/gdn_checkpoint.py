@@ -23,16 +23,25 @@ def _supports_checkpoint_boundary_policy(config) -> bool:
         # initialization performs the model and cache capability checks.
         return True
 
-    # Limit PD to the non-pooled pull producer. Its prefix lookup and final
-    # state transfer share the same truncated prompt endpoint.
+    from vllm.config import CUDAGraphMode
+
+    # Limit PD to the non-pooled pull producer (and elastic kv_both whose
+    # prefill path is identical). Its prefix lookup and final state transfer
+    # share the same truncated prompt endpoint. Prefill runs eager under both
+    # enforce_eager, decoupled ViT CG (cudagraph_mode=NONE), and FULL_DECODE_ONLY.
     extra_config = transfer.kv_connector_extra_config or {}
+    cg_mode = getattr(getattr(config, "compilation_config", None), "cudagraph_mode", None)
+    prefill_is_eager = bool(
+        getattr(config.model_config, "enforce_eager", False)
+        or cg_mode in (CUDAGraphMode.NONE, CUDAGraphMode.FULL_DECODE_ONLY)
+    )
     return not (
         transfer.kv_connector != "MooncakeConnectorV2"
-        or transfer.kv_role != "kv_producer"
+        or transfer.kv_role not in ("kv_producer", "kv_both")
         or not {"prefill", "decode"} <= set(extra_config)
         or "pool" in extra_config
         or extra_config.get("use_layerwise", False)
-        or not getattr(config.model_config, "enforce_eager", False)
+        or not prefill_is_eager
         or not getattr(config.cache_config, "enable_prefix_caching", False)
         or getattr(config.cache_config, "prefix_cache_retention_interval", None) != 0
         or getattr(config.parallel_config, "prefill_context_parallel_size", 1) != 1

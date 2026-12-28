@@ -253,4 +253,14 @@ def build_qsa_metadata_npu_triton(
             work_search_steps=num_search_steps,
             WORK_BLOCK_SIZE=work_block,
         )
+    query_start_loc_cpu = getattr(common_attn_metadata, "query_start_loc_cpu", None)
+    if (
+        query_start_loc_cpu is not None
+        and query_start_loc_cpu.numel() > 0
+        and query_start_loc_cpu.numel() < getattr(common_attn_metadata, "num_reqs", num_reqs) + 1
+    ):
+        # Match upstream full-graph dummy request padding when FIA appends device boundaries.
+        live = int(query_start_loc_cpu[-1])
+        token_to_req[live:].zero_()
+        logical_positions[live:].fill_(-1)
     return token_to_req, logical_positions, visible_blocks, slot_mapping

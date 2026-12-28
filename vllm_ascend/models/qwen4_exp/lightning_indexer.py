@@ -175,7 +175,7 @@ def _remap_bf16_indexer_pages(
     offsets = torch.arange(subpages_per_page, dtype=block_table.dtype, device=cache.device)
     local_pages = block_table[..., None] * kernel_page_stride + offsets
     valid = (block_table >= 0) & (block_table < num_pages)
-    remapped = local_pages.masked_fill_(~valid[..., None], -1).flatten(1)
+    remapped = torch.where(valid[..., None], local_pages, -1).flatten(1)
     remapped_tables[layout] = remapped
     return dense, remapped
 

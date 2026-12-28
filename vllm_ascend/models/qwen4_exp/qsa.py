@@ -1425,7 +1425,7 @@ class AscendQSAImpl(AttentionImplBase[Any]):
             **metadata,
         )
         if getattr(attn_metadata, "pcp_full_graph", False):
-            result.masked_fill_(logical_positions[:num_tokens, None, None] < 0, 0)
+            result.copy_(torch.where(logical_positions[:num_tokens, None, None] < 0, result.new_zeros(()), result))
         if getattr(layer, "is_mtp_qsa", False):
             if kv_format is QSAKVCacheFormat.MXFP8_C8:
                 logger.info_once("MTP QSA executed ordinary GBSA with MXFP8 KV, mode 6.")
@@ -2051,7 +2051,7 @@ class AscendPCPQSAIndexerMetadataBuilder(QSAIndexerMetadataBuilder):
             rows = write.num_actual_tokens
             get_compressed_slot_mapping(
                 rows,
-                write_common.slot_mapping[:rows].masked_fill(write.logical_positions < 0, -1),
+                torch.where(write.logical_positions < 0, -1, write_common.slot_mapping[:rows]),
                 write.query_start_loc,
                 write.seq_lens,
                 write.block_table[: write_common.num_reqs],
