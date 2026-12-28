@@ -161,6 +161,41 @@ class TestQSAAICoreAndGDNCheckpoint(unittest.TestCase):
         self.assertEqual(t2r_hi.tolist(), [1, 2, 3, 4])
         self.assertEqual(lpos_hi.tolist(), [10, 11, 12, 13])
 
+    def test_gdn_checkpoint_hardware_capability_and_chunk32_beta_wiring(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from vllm_ascend.device.hardware import AscendDeviceType
+        from vllm_ascend.device.hardware_profile import get_hardware_profile
+        from vllm_ascend.ops import gdn_checkpoint
+
+        npu_bf16 = SimpleNamespace(device=SimpleNamespace(type="npu"), dtype=torch.bfloat16)
+        cpu_bf16 = SimpleNamespace(device=SimpleNamespace(type="cpu"), dtype=torch.bfloat16)
+        npu_fp16 = SimpleNamespace(device=SimpleNamespace(type="npu"), dtype=torch.float16)
+        meta_ok = SimpleNamespace(checkpoint=SimpleNamespace(offsets=[640]))
+        meta_none = SimpleNamespace(checkpoint=None)
+
+        cases = [
+            (AscendDeviceType.A2, True),
+            (AscendDeviceType.A3, True),
+            (AscendDeviceType.A5, True),
+            (AscendDeviceType._310P, False),
+        ]
+        if hasattr(AscendDeviceType, "A6"):
+            cases.append((AscendDeviceType.A6, False))
+        for dev_type, expected in cases:
+            prof = get_hardware_profile(dev_type)
+            with patch.object(gdn_checkpoint, "get_current_hardware_profile", return_value=prof):
+                self.assertEqual(gdn_checkpoint.will_use_fla_checkpoint_prefill(npu_bf16, meta_ok), expected)
+                self.assertEqual(gdn_checkpoint.will_use_fla_checkpoint_prefill(npu_bf16, meta_none), expected)
+                self.assertFalse(gdn_checkpoint.will_use_fla_checkpoint_prefill(cpu_bf16, meta_ok))
+                self.assertFalse(gdn_checkpoint.will_use_fla_checkpoint_prefill(npu_fp16, meta_ok))
+
+        # Guard against double-sigmoid regression on chunk32 checkpoint prefill.
+        gdn_src = (Path(__file__).resolve().parents[4] / "vllm_ascend" / "attention" / "gdn.py").read_text("utf-8")
+        self.assertIn("will_use_fla_checkpoint_prefill", gdn_src)
+        self.assertIn("checkpoint_uses_fla", gdn_src)
+        self.assertIn("output_raw_beta=use_chunk32", gdn_src)
+
 
 if __name__ == "__main__":
     unittest.main()

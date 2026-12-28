@@ -9,7 +9,7 @@ from vllm.logger import logger
 
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.device.device_op import DeviceOperator
-from vllm_ascend.device.hardware_profile import DeviceAdaptorFamily, HardwareCapability, get_current_hardware_profile
+from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.ops.triton.fla.chunk import chunk_gated_delta_rule_checkpoint
 from vllm_ascend.utils import get_mamba_cache_mode
 
@@ -53,8 +53,9 @@ def _supports_checkpoint_boundary_policy(config) -> bool:
 def initialize_gdn_checkpoints(layer) -> None:
     if not get_ascend_config().gdn_internal_prefill_checkpoints:
         return
-    # The checkpoint path is validated on the standard A2/A3 adaptor only.
-    if get_current_hardware_profile().device_adaptor_family != DeviceAdaptorFamily.STANDARD:
+    # Gate checkpoint export on the semantic FLA GDN prefill hardware contract
+    # (supported on A2/A3/A5; excluded on compatibility/uncalibrated profiles).
+    if not get_current_hardware_profile().supports(HardwareCapability.FLA_GDN_PREFILL):
         return
     # Do not advertise unsupported layers: the upstream all-layer capability
     # check keeps the scheduler's split fallback when any layer cannot export.
@@ -225,20 +226,25 @@ def _run_fla_prefill(inputs, initial_state, chunk, checkpoint, states, cache_dty
     return torch.cat(parts, dim=1), final
 
 
+def will_use_fla_checkpoint_prefill(q: torch.Tensor, metadata) -> bool:
+    """Return True when checkpoint prefill will dispatch to DeviceOperator.fla_gdn_prefill."""
+    checkpoint = metadata.checkpoint
+    profile = get_current_hardware_profile()
+    return (
+        q.device.type == "npu"
+        and q.dtype == torch.bfloat16
+        and profile.supports(HardwareCapability.FLA_GDN_PREFILL)
+        and (checkpoint is None or getattr(checkpoint, "offsets", None) is not None)
+    )
+
+
 def run_gdn_checkpoint_prefill(layer, metadata, raw_qkv, q, k, v, g, beta, initial_state):
     checkpoint = metadata.checkpoint
     cu_seqlens = metadata.prefill_query_start_loc
     states = None if checkpoint is None else layer._ascend_checkpoint_workspace[: initial_state.shape[0]]
     chunk = metadata.non_spec_prefill_metadata.chunk
-    profile = get_current_hardware_profile()
     fused_fwd = None
-    if (
-        q.device.type == "npu"
-        and q.dtype == torch.bfloat16
-        and profile.device_adaptor_family == DeviceAdaptorFamily.STANDARD
-        and profile.supports(HardwareCapability.FLA_GDN_PREFILL)
-        and (checkpoint is None or getattr(checkpoint, "offsets", None) is not None)
-    ):
+    if will_use_fla_checkpoint_prefill(q, metadata):
         from vllm_ascend.attention.gdn import _get_fla_gdn_prefill_op
 
         fused_fwd = _get_fla_gdn_prefill_op()
