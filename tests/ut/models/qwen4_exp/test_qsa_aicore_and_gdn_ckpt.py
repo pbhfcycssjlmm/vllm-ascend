@@ -117,6 +117,50 @@ class TestQSAAICoreAndGDNCheckpoint(unittest.TestCase):
             )
         )
 
+    def test_qsa_meta_dummy_padding_bounds_guard(self) -> None:
+        from unittest.mock import patch
+        from vllm_ascend.ops.triton.qwen4_exp import qsa_meta
+
+        def _noop_kernel(*_a, **_kw):
+            return None
+
+        class _KernelStub:
+            def __getitem__(self, _grid):
+                return _noop_kernel
+
+        def _run_case(live_val: int, num_tokens: int = 4):
+            t2r = torch.tensor([1, 2, 3, 4], dtype=torch.int32)
+            lpos = torch.tensor([10, 11, 12, 13], dtype=torch.int64)
+            vblk = torch.zeros(num_tokens, dtype=torch.int32)
+            smap = torch.zeros(num_tokens, dtype=torch.int64)
+            meta = SimpleNamespace(
+                num_actual_tokens=num_tokens,
+                num_reqs=3,
+                query_start_loc=torch.tensor([0, 1, 2, 4], dtype=torch.int32),
+                query_start_loc_cpu=torch.tensor([0, live_val], dtype=torch.int32),
+                seq_lens=torch.tensor([1, 1, 2], dtype=torch.int32),
+                slot_mapping=smap.clone(),
+                block_table_tensor=torch.zeros((3, 2), dtype=torch.int32),
+            )
+            with patch.object(qsa_meta, "_qsa_token_meta_kernel", _KernelStub()):
+                return qsa_meta.build_qsa_metadata_npu_triton(
+                    meta, t2r, lpos, vblk, smap, storage_block_size=16, compress_ratio=1
+                )
+
+        # In-bounds live=2 zeroes dummy tail [2:] and marks logical_positions -1.
+        t2r_ok, lpos_ok, _, _ = _run_case(2)
+        self.assertEqual(t2r_ok.tolist(), [1, 2, 0, 0])
+        self.assertEqual(lpos_ok.tolist(), [10, 11, -1, -1])
+
+        # Out-of-bounds live=-1 or live>=num_tokens must NOT corrupt buffers.
+        t2r_neg, lpos_neg, _, _ = _run_case(-1)
+        self.assertEqual(t2r_neg.tolist(), [1, 2, 3, 4])
+        self.assertEqual(lpos_neg.tolist(), [10, 11, 12, 13])
+
+        t2r_hi, lpos_hi, _, _ = _run_case(4)
+        self.assertEqual(t2r_hi.tolist(), [1, 2, 3, 4])
+        self.assertEqual(lpos_hi.tolist(), [10, 11, 12, 13])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -125,6 +125,10 @@ class HardwareCapability(Enum):
     FLA_GDN_RECURRENT_FUSION = auto()
     # Hardware eligibility for A5 chunk32.
     FLA_GDN_PREFILL_CHUNK32 = auto()
+    # Allow opt-in boundary-only transpose (state_v_first=False) in FLA GDN
+    # prefill. Validated positive on A5; regresses on A3 (arch22) so excluded
+    # from A2/A3/310P/A6 until calibrated.
+    FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE = auto()
     # Enable the FP8/C8 attention KV-cache ABI and matching attention preprocess paths.
     # This is not a general statement that every FP8 operation is supported.
     FP8_ATTENTION = auto()
@@ -608,6 +612,7 @@ _HARDWARE_PROFILES: Mapping[AscendDeviceType, HardwareProfile] = MappingProxyTyp
                     HardwareCapability.FLA_GDN_PREFILL,
                     HardwareCapability.FLA_GDN_RECURRENT_FUSION,
                     HardwareCapability.FLA_GDN_PREFILL_CHUNK32,
+                    HardwareCapability.FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE,
                     HardwareCapability.FP8_ATTENTION,
                     HardwareCapability.FUSED_CATEGORICAL_SAMPLING,
                     HardwareCapability.HISPARSE_C8_OVERLAP,

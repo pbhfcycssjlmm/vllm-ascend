@@ -481,5 +481,137 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
             self.assertTrue(has_top_torch, f"{rel_path} must bind torch at module scope for custom_op infer_schema")
 
 
+class TestGdnVfirstHardwareProfileAndQsaMetaGuard(unittest.TestCase):
+    def test_gdn_vfirst_false_gated_by_hardware_profile_capability(self) -> None:
+        _ensure_opt_config_in_sys_modules()
+        hw_src = (REPO_ROOT / "vllm_ascend" / "device" / "hardware_profile.py").read_text(encoding="utf-8")
+        # HardwareCapability declares FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE exclusively on A5.
+        self.assertIn("FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE = auto()", hw_src)
+        self.assertEqual(hw_src.count("HardwareCapability.FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE"), 1)
+
+        dev_op_path = REPO_ROOT / "vllm_ascend" / "device" / "device_op.py"
+        tree = ast.parse(dev_op_path.read_text(encoding="utf-8"), filename=str(dev_op_path))
+        fn_node = next(
+            n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_should_use_gdn_state_v_first"
+        )
+        sub_mod = ast.Module(body=[fn_node], type_ignores=[])
+        ast.fix_missing_locations(sub_mod)
+
+        cap_sentinel = object()
+        fake_cap_enum = SimpleNamespace(FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE=cap_sentinel)
+        supported = {"flag": False}
+
+        class _FakeProfile:
+            def supports(self, cap) -> bool:
+                return cap is cap_sentinel and supported["flag"]
+
+        ns: dict[str, object] = {
+            "HardwareCapability": fake_cap_enum,
+            "get_current_hardware_profile": lambda: _FakeProfile(),
+        }
+        exec(compile(sub_mod, str(dev_op_path), "exec"), ns)
+        fn = ns["_should_use_gdn_state_v_first"]
+        cu = [0, 512]
+        chunks = list(range(16))
+        with patch.dict("os.environ", {"VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": "1"}, clear=False):
+            # A3 / unsupported profile MUST keep Stock state_v_first=True even when env=1.
+            supported["flag"] = False
+            self.assertTrue(fn(cu, chunks))
+            # A5 / supported profile enables state_v_first=False when crossover triggers.
+            supported["flag"] = True
+            self.assertFalse(fn(cu, chunks))
+        with patch.dict("os.environ", {"VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": "0"}, clear=False):
+            supported["flag"] = True
+            self.assertTrue(fn(cu, chunks))
+
+    def test_qsa_meta_dummy_padding_bounds_guard_stdlib(self) -> None:
+        qsa_path = REPO_ROOT / "vllm_ascend" / "ops" / "triton" / "qwen4_exp" / "qsa_meta.py"
+        tree = ast.parse(qsa_path.read_text(encoding="utf-8"), filename=str(qsa_path))
+        fn_node = next(
+            n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_qsa_metadata_npu_triton"
+        )
+        sub_mod = ast.Module(body=[fn_node], type_ignores=[])
+        ast.fix_missing_locations(sub_mod)
+
+        class _Vec:
+            def __init__(self, data: list[int], cols: int = 0) -> None:
+                self._data = list(data)
+                self.shape = (len(data), cols) if cols else (len(data),)
+                self.device = "npu"
+
+            def numel(self) -> int:
+                return len(self._data)
+
+            def stride(self, dim: int) -> int:
+                return self.shape[1] if dim == 0 and len(self.shape) > 1 else 1
+
+            def __getitem__(self, item):
+                if isinstance(item, slice):
+                    return _VecSlice(self._data, item)
+                return self._data[item]
+
+        class _VecSlice:
+            def __init__(self, backing: list[int], sl: slice) -> None:
+                self._backing = backing
+                self._indices = list(range(*sl.indices(len(backing))))
+                self.shape = (len(self._indices),)
+
+            def __getitem__(self, item):
+                if isinstance(item, slice):
+                    sub = self._indices[item]
+                    return _VecSlice(self._backing, slice(sub[0], sub[-1] + 1) if sub else slice(0, 0))
+                return self._backing[self._indices[item]]
+
+            def zero_(self) -> None:
+                for i in self._indices:
+                    self._backing[i] = 0
+
+            def fill_(self, val: int) -> None:
+                for i in self._indices:
+                    self._backing[i] = val
+
+            def tolist(self) -> list[int]:
+                return [self._backing[i] for i in self._indices]
+
+        class _StubKernel:
+            def __getitem__(self, _grid):
+                return lambda *_a, **_kw: None
+
+        import math as _math
+
+        ns: dict[str, object] = {
+            "_LOGGED_HIT": True,
+            "math": _math,
+            "_qsa_token_meta_kernel": _StubKernel(),
+            "_qsa_work_ends_kernel": _StubKernel(),
+            "_qsa_work_meta_kernel": _StubKernel(),
+            "logger": SimpleNamespace(info=MagicMock()),
+        }
+        exec(compile(sub_mod, str(qsa_path), "exec"), ns)
+        build_fn = ns["build_qsa_metadata_npu_triton"]
+
+        def _run(live_val: int):
+            t2r = _Vec([1, 2, 3, 4])
+            lpos = _Vec([10, 11, 12, 13])
+            vblk = _Vec([0, 0, 0, 0])
+            smap = _Vec([0, 0, 0, 0])
+            meta = SimpleNamespace(
+                num_actual_tokens=4,
+                num_reqs=3,
+                query_start_loc=_Vec([0, 1, 2, 4]),
+                query_start_loc_cpu=_Vec([0, live_val]),
+                seq_lens=_Vec([1, 1, 2]),
+                slot_mapping=smap,
+                block_table_tensor=_Vec([0, 0, 0], cols=2),
+            )
+            out_t2r, out_lpos, _, _ = build_fn(meta, t2r, lpos, vblk, smap, storage_block_size=16, compress_ratio=1)
+            return out_t2r.tolist(), out_lpos.tolist()
+
+        self.assertEqual(_run(2), ([1, 2, 0, 0], [10, 11, -1, -1]))
+        self.assertEqual(_run(-1), ([1, 2, 3, 4], [10, 11, 12, 13]))
+        self.assertEqual(_run(4), ([1, 2, 3, 4], [10, 11, 12, 13]))
+        self.assertEqual(_run(9), ([1, 2, 3, 4], [10, 11, 12, 13]))
+
+
 if __name__ == "__main__":
     unittest.main()

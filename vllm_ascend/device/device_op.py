@@ -74,6 +74,8 @@ def _should_use_gdn_state_v_first(cu_seqlens, chunk_indices) -> bool:
 
     if not gdn_prefill_vfirst_false():
         return True
+    if not get_current_hardware_profile().supports(HardwareCapability.FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE):
+        return True
     # chunk_indices is a flat 1D [seq_id, chunk_id] pair sequence (2 entries per chunk).
     num_chunks = (len(chunk_indices) // 2) if chunk_indices is not None else 0
     num_seqs = max(len(cu_seqlens) - 1, 0) if cu_seqlens is not None else 0

@@ -140,6 +140,7 @@ _EXPECTED_CAPABILITIES = {
             HardwareCapability.FLA_GDN_PREFILL,
             HardwareCapability.FLA_GDN_RECURRENT_FUSION,
             HardwareCapability.FLA_GDN_PREFILL_CHUNK32,
+            HardwareCapability.FLA_GDN_PREFILL_BOUNDARY_TRANSPOSE,
             HardwareCapability.FP8_ATTENTION,
             HardwareCapability.FUSED_CATEGORICAL_SAMPLING,
             HardwareCapability.HISPARSE_C8_OVERLAP,
