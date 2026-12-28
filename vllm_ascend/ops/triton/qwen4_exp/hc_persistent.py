@@ -33,7 +33,11 @@ def _persistent_progs(rows: int) -> int:
 
 
 def can_use_hc_persistent_norm(
-    x: torch.Tensor, weight: torch.Tensor, hc_count: int, injection: torch.Tensor | None = None
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    hc_count: int,
+    injection: torch.Tensor | None = None,
+    block_output: torch.Tensor | None = None,
 ) -> bool:
     if x.device.type != "npu" or x.ndim != 2 or x.stride(1) != 1 or not weight.is_contiguous():
         return False
@@ -45,7 +49,19 @@ def can_use_hc_persistent_norm(
         return False
     if int(weight.numel()) not in (group_dim, dim):
         return False
-    return injection is None or (injection.shape == (rows, 4) and injection.stride(1) == 1)
+    if block_output is not None and (
+        block_output.device != x.device
+        or block_output.ndim != 2
+        or tuple(block_output.shape) != (rows, group_dim)
+        or block_output.stride(1) != 1
+    ):
+        return False
+    return injection is None or (
+        injection.device == x.device
+        and injection.ndim == 2
+        and tuple(injection.shape) == (rows, 4)
+        and injection.stride(1) == 1
+    )
 
 
 def can_use_hc_persistent_down_silu(down: torch.Tensor, lowrank: int, hc_count: int) -> bool:

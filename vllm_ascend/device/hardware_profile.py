@@ -213,8 +213,8 @@ class HardwareCapability(Enum):
     # family-specific dispatch threshold; other profiles retain one-row dispatch.
     QWEN4EXP_HC_GATE_MIX_ROW_BLOCK = auto()
     # Use 64-AIV persistent 2D-burst Qwen4Exp decomposed TextGatedResidual kernels
-    # for large eager prefill batches at/above the profile threshold (A5 validated;
-    # other families remain opt-in/disabled until calibrated).
+    # for large eager prefill batches at/above the profile threshold (A3 and A5
+    # validated; other families remain opt-in/disabled until calibrated).
     QWEN4EXP_HC_PERSISTENT_KERNELS = auto()
     # Inspect PCIe topology to distinguish 310P Root-Complex and endpoint deployments.
     RC_DEVICE_DISCOVERY = auto()

@@ -266,7 +266,9 @@ def _qwen4_exp_textgr_nz_combine_mix_dispatch(
     if _should_use_decomposed_runtime(hidden_states, max_rows):
         use_pers = hc_decomposed_persistent()
         if prev_block_output.shape[0] == rows:
-            if use_pers and can_use_hc_persistent_norm(hidden_states, gamma, hc_count, prev_injection):
+            if use_pers and can_use_hc_persistent_norm(
+                hidden_states, gamma, hc_count, prev_injection, prev_block_output
+            ):
                 combined, norm = hc_combine_final_norm_persistent(
                     hidden_states, prev_block_output, prev_injection, gamma, eps, hc_count
                 )
