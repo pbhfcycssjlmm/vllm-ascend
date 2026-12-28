@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -106,6 +107,25 @@ class TestSortFreePartitionEquivalence(unittest.TestCase):
         src = _BUILDER_PATH.read_text(encoding="utf-8")
         self.assertIn("_sort_free_binary_partition(", src)
         self.assertNotIn("_stable_argsort_for_npu(spec_token_masks)", src)
+        self.assertIn("as_tuple=True", src)
+
+    def test_fast_path_skips_torch_cat_and_padding_uses_fallback(self) -> None:
+        mask = torch.tensor([False, True, False, True, False, True])
+        # Regular non-padded step: count(False) == num_non_spec -> zero-copy fast path.
+        with patch.object(torch, "cat", wraps=torch.cat) as mock_cat:
+            got_ns, got_s = _sort_free_partition(mask, 3)
+            mock_cat.assert_not_called()
+        ref_ns, ref_s = _reference_argsort_partition(mask, 3)
+        self.assertTrue(torch.equal(ref_ns, got_ns))
+        self.assertTrue(torch.equal(ref_s, got_s))
+
+        # Graph-padding mismatch: count(False) != num_non_spec -> concatenated fallback.
+        with patch.object(torch, "cat", wraps=torch.cat) as mock_cat:
+            got_ns_pad, got_s_pad = _sort_free_partition(mask, 4)
+            mock_cat.assert_called_once()
+        ref_ns_pad, ref_s_pad = _reference_argsort_partition(mask, 4)
+        self.assertTrue(torch.equal(ref_ns_pad, got_ns_pad))
+        self.assertTrue(torch.equal(ref_s_pad, got_s_pad))
 
 
 if __name__ == "__main__":
