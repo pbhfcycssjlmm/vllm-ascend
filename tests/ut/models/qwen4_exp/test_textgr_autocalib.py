@@ -70,6 +70,7 @@ def _extract_hc_autocalib_ns(opt_mod, *, fake_torch, fake_logger, stock_fn, deco
         "_TEXTGR_AUTOCALIB_MEASURE_ITERS",
         "_TEXTGR_AUTOCALIB_MIN_SPEEDUP_MARGIN",
         "_TEXTGR_AUTOCALIB_BUDGET_MS",
+        "_TEXTGR_AUTOCALIB_WALL_TIMEOUT_MS",
         "_TEXTGR_AUTOCALIB_ATTEMPTED",
     }
     wanted_funcs = {
@@ -404,25 +405,67 @@ class TestTextGRStartupEventCalibration(unittest.TestCase):
             self.assertIsNone(ns_no_ev["calibrate_textgr_prefill_threshold"](_make_probe_module()))
             log_no_ev.warning_once.assert_called_once()
 
-    def test_budget_truncation_always_falls_back_even_if_first_bucket_won(self) -> None:
+    def test_device_budget_truncation_always_falls_back_even_if_first_bucket_won(self) -> None:
+        # Truncation is driven by cumulative device Event time, not wall-clock.
+        # measure_iters=3 -> bucket 512 device time = 3*(20+15)=105ms >= budget 100ms,
+        # so the sweep truncates before bucket 1024 even though 512 already won (>3%).
         fake_hp = _make_fake_hardware_profile_module(True, 2048)
         for case_latencies in (
-            # Case 1: first bucket loses, sweep truncates before larger buckets.
-            {("stock", 512): 0.15, ("decomp", 512): 0.25, ("stock", 1024): 0.30, ("decomp", 1024): 0.20},
-            # Case 2: first bucket wins (>3%), sweep truncates before tail buckets -> must NOT accept R*=512.
-            {("stock", 512): 0.20, ("decomp", 512): 0.15, ("stock", 1024): 0.30, ("decomp", 1024): 0.35},
+            # Case 1: first bucket loses, device budget truncates before larger buckets.
+            {("stock", 512): 20.0, ("decomp", 512): 25.0, ("stock", 1024): 30.0, ("decomp", 1024): 20.0},
+            # Case 2: first bucket wins (>3%), device budget truncates -> must NOT accept R*=512.
+            {("stock", 512): 20.0, ("decomp", 512): 15.0, ("stock", 1024): 30.0, ("decomp", 1024): 35.0},
         ):
             ns, fake_logger, _, _, _ = self._build_harness(case_latencies)
-            ticks = iter([0.0, 0.15, 0.16])
-            with (
-                patch.dict(sys.modules, {"vllm_ascend.device.hardware_profile": fake_hp}),
-                patch.object(time, "monotonic", side_effect=lambda: next(ticks)),
-            ):
+            with patch.dict(sys.modules, {"vllm_ascend.device.hardware_profile": fake_hp}):
                 res = ns["calibrate_textgr_prefill_threshold"](
                     _make_probe_module(), buckets=(512, 1024), budget_ms=100.0
                 )
                 self.assertIsNone(res)
                 fake_logger.warning_once.assert_called_once()
+
+    def test_slow_wall_fast_device_does_not_false_fallback(self) -> None:
+        # Concurrent cold start: host wall-clock stretches to 500ms (would have
+        # false-killed under the old 100ms wall budget) but device Event time is
+        # only ~14ms (< budget). Calibration must succeed and produce R*, not None.
+        latencies = {
+            ("stock", 512): 0.18, ("decomp", 512): 0.24,
+            ("stock", 1024): 0.36, ("decomp", 1024): 0.29,
+            ("stock", 2048): 0.72, ("decomp", 2048): 0.50,
+            ("stock", 4096): 1.45, ("decomp", 4096): 0.92,
+        }
+        ns, fake_logger, _, _, _ = self._build_harness(latencies)
+        fake_hp = _make_fake_hardware_profile_module(True, 2048)
+        ticks = iter([0.0] + [0.5] * 12)  # t0=0, then wall=500ms (< wall_timeout 2000)
+        with (
+            patch.dict(sys.modules, {"vllm_ascend.device.hardware_profile": fake_hp}),
+            patch.object(time, "monotonic", side_effect=lambda: next(ticks)),
+        ):
+            res = ns["calibrate_textgr_prefill_threshold"](
+                _make_probe_module(), budget_ms=100.0, wall_timeout_ms=2000.0
+            )
+            self.assertEqual(res, 1024)
+            fake_logger.warning_once.assert_not_called()
+
+    def test_wall_timeout_hard_limit_falls_back(self) -> None:
+        # Device time is fast (< budget) but wall-clock exceeds the loose
+        # wall_timeout_ms hard ceiling (genuine hang/deadlock guard) -> safe None.
+        latencies = {
+            ("stock", 512): 0.2, ("decomp", 512): 0.1,
+            ("stock", 1024): 0.3, ("decomp", 1024): 0.2,
+        }
+        ns, fake_logger, _, _, _ = self._build_harness(latencies)
+        fake_hp = _make_fake_hardware_profile_module(True, 2048)
+        ticks = iter([0.0, 0.5, 2.5, 2.5, 2.5])  # idx0 wall=500ms ok; idx1 wall=2500ms >= 2000
+        with (
+            patch.dict(sys.modules, {"vllm_ascend.device.hardware_profile": fake_hp}),
+            patch.object(time, "monotonic", side_effect=lambda: next(ticks)),
+        ):
+            res = ns["calibrate_textgr_prefill_threshold"](
+                _make_probe_module(), buckets=(512, 1024), budget_ms=100.0, wall_timeout_ms=2000.0
+            )
+            self.assertIsNone(res)
+            fake_logger.warning_once.assert_called_once()
 
     def test_capturing_or_compiling_skips_calibration(self) -> None:
         latencies = {("stock", 512): 0.2, ("decomp", 512): 0.1}

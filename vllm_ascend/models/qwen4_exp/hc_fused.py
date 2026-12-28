@@ -633,6 +633,11 @@ _TEXTGR_AUTOCALIB_WARMUP_ITERS = 1
 _TEXTGR_AUTOCALIB_MEASURE_ITERS = 3
 _TEXTGR_AUTOCALIB_MIN_SPEEDUP_MARGIN = 0.03
 _TEXTGR_AUTOCALIB_BUDGET_MS = 100.0
+# Loose wall-clock hard ceiling guarding against a hung/deadlocked device sweep.
+# The primary truncation budget is cumulative device Event time (budget_ms), which
+# is immune to host CPU contention during multi-process concurrent cold start;
+# wall_timeout_ms only catches genuine hangs, not slow-but-progressing hosts.
+_TEXTGR_AUTOCALIB_WALL_TIMEOUT_MS = 2000.0
 _TEXTGR_AUTOCALIB_ATTEMPTED: set[tuple[str, int, int, int, bool, object]] = set()
 
 
@@ -675,8 +680,14 @@ def _time_npu_op_pair(
     *,
     warmup_iters: int = _TEXTGR_AUTOCALIB_WARMUP_ITERS,
     measure_iters: int = _TEXTGR_AUTOCALIB_MEASURE_ITERS,
-) -> tuple[float, float]:
-    """Measure median NPU execution latency (ms) of stock vs decomposed via Event."""
+) -> tuple[float, float, float]:
+    """Measure median NPU execution latency (ms) of stock vs decomposed via Event.
+
+    Returns ``(stock_ms, decomp_ms, total_device_ms)`` where ``total_device_ms`` is
+    the cumulative device Event time consumed by the timed sweep (sum of all
+    measured stock + decomposed iterations). Callers accumulate this across
+    buckets to enforce a device-time budget that is immune to host CPU contention.
+    """
     for _ in range(max(0, warmup_iters)):
         stock_fn()
         decomp_fn()
@@ -708,7 +719,11 @@ def _time_npu_op_pair(
                 sync_npu()
     stock_ms = float(median(s.elapsed_time(e) for s, e in stock_pairs))
     decomp_ms = float(median(s.elapsed_time(e) for s, e in decomp_pairs))
-    return stock_ms, decomp_ms
+    total_device_ms = float(
+        sum(s.elapsed_time(e) for s, e in stock_pairs)
+        + sum(s.elapsed_time(e) for s, e in decomp_pairs)
+    )
+    return stock_ms, decomp_ms, total_device_ms
 
 
 def calibrate_textgr_prefill_threshold(
@@ -719,12 +734,19 @@ def calibrate_textgr_prefill_threshold(
     measure_iters: int = _TEXTGR_AUTOCALIB_MEASURE_ITERS,
     min_speedup_margin: float = _TEXTGR_AUTOCALIB_MIN_SPEEDUP_MARGIN,
     budget_ms: float = _TEXTGR_AUTOCALIB_BUDGET_MS,
+    wall_timeout_ms: float = _TEXTGR_AUTOCALIB_WALL_TIMEOUT_MS,
 ) -> int | None:
     """Auto-calibrate eager prefill TextGR crossover R* (~<=100ms) using torch.npu.Event.
 
+    The sweep is truncated by cumulative **device Event time** (``budget_ms``),
+    not wall-clock time, so multi-process concurrent cold start cannot false-kill
+    calibration via host CPU contention (device work may be ~20ms while the host
+    wall-clock stretches past 100ms). A loose ``wall_timeout_ms`` hard ceiling
+    still guards against a genuinely hung/deadlocked device sweep.
+
     Returns the calibrated threshold (``0`` if stock wins across the tail) or
-    ``None`` on ineligibility/error so callers safely fall back to the static
-    HardwareProfile default.
+    ``None`` on ineligibility/error/truncation so callers safely fall back to the
+    static HardwareProfile default.
     """
     static_default = hc_decomposed_prefill_static_default()
     if _in_aclgraph_capture_or_warmup() or torch.compiler.is_compiling():
@@ -788,12 +810,19 @@ def calibrate_textgr_prefill_threshold(
                 if callable(sync_npu):
                     sync_npu()
             t0 = time.monotonic()
+            device_elapsed_ms = 0.0
             for idx, rows in enumerate(ordered_buckets):
-                if idx > 0 and (time.monotonic() - t0) * 1000.0 >= budget_ms:
+                # Primary budget: cumulative device Event time, immune to host CPU
+                # contention during multi-process concurrent cold start.
+                if idx > 0 and device_elapsed_ms >= budget_ms:
+                    truncated = True
+                    break
+                # Loose wall-clock hard ceiling: catches genuine hangs/deadlocks only.
+                if (time.monotonic() - t0) * 1000.0 >= wall_timeout_ms:
                     truncated = True
                     break
                 x = hidden_buf[:rows]
-                stock_ms, decomp_ms = _time_npu_op_pair(
+                stock_ms, decomp_ms, bucket_device_ms = _time_npu_op_pair(
                     event_cls,
                     lambda x=x: _run_stock_textgr_mix(x, gamma, nd_down, nd_up, eps, lowrank, hc_count, use_combine),
                     lambda x=x: _run_decomposed_persistent_textgr_mix(
@@ -802,20 +831,30 @@ def calibrate_textgr_prefill_threshold(
                     warmup_iters=0 if idx == 0 else warmup_iters,
                     measure_iters=measure_iters,
                 )
+                device_elapsed_ms += bucket_device_ms
                 timings.append((rows, stock_ms, decomp_ms))
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         if truncated:
             logger.warning_once(
-                "TextGR prefill auto-calibration exceeded %.1f ms budget before finishing sweep "
-                "(%.1f ms); falling back to HardwareProfile static default (%d).",
+                "TextGR prefill auto-calibration truncated before finishing sweep "
+                "(device Event %.1f ms vs budget %.1f ms; wall %.1f ms vs timeout %.1f ms); "
+                "falling back to HardwareProfile static default (%d).",
+                device_elapsed_ms,
                 budget_ms,
                 elapsed_ms,
+                wall_timeout_ms,
                 static_default,
             )
             return None
         r_star = _select_stable_crossover(timings, min_speedup_margin=min_speedup_margin)
         summary = ", ".join(f"R={r}:stock={s:.3f}ms/decomp={d:.3f}ms" for r, s, d in timings)
-        logger.info("TextGR prefill auto-calibration selected R*=%d in %.1f ms (%s)", r_star, elapsed_ms, summary)
+        logger.info(
+            "TextGR prefill auto-calibration selected R*=%d in %.1f ms wall / %.1f ms device (%s)",
+            r_star,
+            elapsed_ms,
+            device_elapsed_ms,
+            summary,
+        )
         return r_star
     except Exception as exc:
         logger.warning_once(
