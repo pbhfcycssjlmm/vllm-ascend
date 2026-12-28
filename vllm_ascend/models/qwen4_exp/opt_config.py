@@ -106,7 +106,10 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         kind="int",
         default=0,
         affects_compile=True,
-        description="Minimum eager prefill row count for decomposed FRACTAL_NZ TextGR (0=disabled, e.g. 2048 on A5).",
+        description=(
+            "Eager prefill TextGR decomposed threshold: explicit int override, 'auto' "
+            "(startup ~100ms Event calibration), or 'static' (HardwareProfile default)."
+        ),
     ),
     "mtp_buf_outside_compile": OptFeatureSpec(
         key="mtp_buf_outside_compile",
@@ -319,14 +322,24 @@ def hc_decomposed_persistent(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("hc_decomposed_persistent", env=env))
 
 
-def hc_decomposed_prefill_min_rows(env: Mapping[str, str] | None = None) -> int:
-    """Resolve eager prefill TextGR threshold: explicit env override -> HardwareProfile."""
-    spec = FEATURE_REGISTRY["hc_decomposed_prefill_min_rows"]
-    raw = _raw_env_value(spec.canonical_env, spec.aliases, env=env)
-    if raw is not None:
-        return _parse_nonneg_int(raw, default=0)
-    if not hc_decomposed_persistent(env=env):
-        return 0
+_CALIBRATED_HC_PREFILL_MIN_ROWS: int | None = None
+_AUTOCALIB_KEYWORDS = frozenset({"auto"})
+_STATIC_PROFILE_KEYWORDS = frozenset({"static", "profile"})
+
+
+def get_calibrated_hc_prefill_min_rows() -> int | None:
+    """Return startup auto-calibrated TextGR prefill R*, or None if not calibrated."""
+    return _CALIBRATED_HC_PREFILL_MIN_ROWS
+
+
+def set_calibrated_hc_prefill_min_rows(threshold: int | None) -> None:
+    """Record (or clear when None) the startup auto-calibrated TextGR prefill R*."""
+    global _CALIBRATED_HC_PREFILL_MIN_ROWS
+    _CALIBRATED_HC_PREFILL_MIN_ROWS = None if threshold is None else max(0, int(threshold))
+
+
+def hc_decomposed_prefill_static_default() -> int:
+    """Resolve static HardwareProfile default for persistent TextGR prefill R*."""
     try:
         from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 
@@ -337,6 +350,56 @@ def hc_decomposed_prefill_min_rows(env: Mapping[str, str] | None = None) -> int:
         return max(0, int(threshold)) if threshold is not None else 0
     except Exception:
         return 0
+
+
+def hc_decomposed_prefill_autocalib_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when startup ~100ms TextGR prefill R* auto-calibration should run.
+
+    Strictly opt-in (default OFF on Stock): requires ``VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT=1``
+    and no explicit numeric or ``static``/``profile`` override in
+    ``VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS``.
+    """
+    if not hc_decomposed_persistent(env=env):
+        return False
+    spec = FEATURE_REGISTRY["hc_decomposed_prefill_min_rows"]
+    raw = _raw_env_value(spec.canonical_env, spec.aliases, env=env)
+    if raw is not None:
+        token = raw.strip().lower()
+        if token in _AUTOCALIB_KEYWORDS:
+            return True
+        if token in _STATIC_PROFILE_KEYWORDS or token:
+            return False
+    try:
+        from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+
+        return bool(get_current_hardware_profile().supports(HardwareCapability.QWEN4EXP_HC_PERSISTENT_KERNELS))
+    except Exception:
+        return False
+
+
+def hc_decomposed_prefill_min_rows(env: Mapping[str, str] | None = None) -> int:
+    """Resolve eager prefill TextGR threshold with 3-tier precedence:
+
+    1. Explicit numeric env override (``VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS=<int>``)
+    2. Startup auto-calibrated ``R*`` (when ``VLLM_ASCEND_HC_DECOMPOSED_PERSISTENT=1``)
+    3. ``HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows`` static default
+    """
+    spec = FEATURE_REGISTRY["hc_decomposed_prefill_min_rows"]
+    raw = _raw_env_value(spec.canonical_env, spec.aliases, env=env)
+    use_static_only = False
+    if raw is not None:
+        token = raw.strip().lower()
+        if token in _AUTOCALIB_KEYWORDS:
+            pass
+        elif token in _STATIC_PROFILE_KEYWORDS:
+            use_static_only = True
+        elif token:
+            return _parse_nonneg_int(token, default=0)
+    if not hc_decomposed_persistent(env=env):
+        return 0
+    if not use_static_only and _CALIBRATED_HC_PREFILL_MIN_ROWS is not None:
+        return _CALIBRATED_HC_PREFILL_MIN_ROWS
+    return hc_decomposed_prefill_static_default()
 
 
 def hc_decomposed_enabled(env: Mapping[str, str] | None = None) -> bool:

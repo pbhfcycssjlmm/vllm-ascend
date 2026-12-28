@@ -70,10 +70,10 @@
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS",
       "legacy_aliases": [],
-      "serving_value": "Optional override for eager prefill TextGR threshold; when unset and persistent mode is enabled, HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (A3/A5=2048, uncalibrated=None) supplies the family-calibrated crossover.",
+      "serving_value": "3-tier eager prefill TextGR crossover resolution (explicit int env override > ~100ms startup torch.npu.Event auto-calibrated R* across [512, 1024, 2048, 4096] > HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows static default); supports explicit int, 'auto', or 'static'/'profile' and stays default-OFF on Stock.",
       "upstream_pr": "vllm-project/vllm-ascend#28171",
-      "upstream_replacement": "HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows (vllm-project/vllm-ascend#28171)",
-      "sunset_condition": "Retire env override once vllm-ascend#28171 HardwareProfile fields land in base release.",
+      "upstream_replacement": "HardwareProfile.qwen4exp_hc_persistent_prefill_min_rows + startup R* auto-calibration (vllm-project/vllm-ascend#28171)",
+      "sunset_condition": "Retire env override once vllm-ascend#28171 HardwareProfile fields and startup R* calibration land in base release.",
       "status": "active_upstream_pr"
     },
     "mtp_buf_outside_compile": {

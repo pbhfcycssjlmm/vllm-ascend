@@ -7,7 +7,10 @@ package provides the stock path. The A3 candidate uses private prepacked NZ
 weights, and both Ascend paths produce final injection weights.
 """
 
+from collections.abc import Sequence
 from functools import lru_cache
+from statistics import median
+import time
 
 import torch
 import torch.nn.functional as F
@@ -26,7 +29,10 @@ from vllm_ascend.models.qwen4_exp.opt_config import (
     hc_decomposed_force_small_batch,
     hc_decomposed_max_rows,
     hc_decomposed_persistent,
+    hc_decomposed_prefill_autocalib_enabled,
     hc_decomposed_prefill_min_rows,
+    hc_decomposed_prefill_static_default,
+    set_calibrated_hc_prefill_min_rows,
 )
 from vllm_ascend.ops.triton.qwen4_exp.hc import (
     _grouped_gemma_rmsnorm,
@@ -166,6 +172,33 @@ def _run_stock_textgr_mix(
     return mixed, injection
 
 
+def _run_decomposed_persistent_textgr_mix(
+    hidden_states: torch.Tensor,
+    gamma: torch.Tensor,
+    nz_down: torch.Tensor,
+    nz_up: torch.Tensor,
+    eps: float,
+    lowrank: int,
+    hc_count: int,
+    use_combine: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if can_use_hc_persistent_norm(hidden_states, gamma, hc_count):
+        norm = grouped_gemma_rmsnorm_persistent(hidden_states, gamma, eps, hc_count)
+    else:
+        norm = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
+    mixed, inj = _textgr_decomposed_mix(
+        norm,
+        nz_down,
+        nz_up,
+        lowrank,
+        hc_count,
+        use_combine,
+        fuse_down_activation=True,
+        use_persistent=True,
+    )
+    return mixed, (inj if inj is not None else hidden_states.new_empty((0, hc_count)))
+
+
 def _qwen4_exp_textgr_nz_mix_dispatch(
     hidden_states: torch.Tensor,
     gamma: torch.Tensor,
@@ -180,14 +213,14 @@ def _qwen4_exp_textgr_nz_mix_dispatch(
     max_rows: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if _should_use_decomposed_runtime(hidden_states, max_rows):
-        use_pers = hc_decomposed_persistent()
-        if use_pers and can_use_hc_persistent_norm(hidden_states, gamma, hc_count):
-            norm = grouped_gemma_rmsnorm_persistent(hidden_states, gamma, eps, hc_count)
-        else:
-            norm = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
+        if hc_decomposed_persistent():
+            return _run_decomposed_persistent_textgr_mix(
+                hidden_states, gamma, nz_down, nz_up, eps, lowrank, hc_count, use_combine
+            )
+        norm = _grouped_gemma_rmsnorm(hidden_states, gamma, eps, hc_count)
         mixed, inj = _textgr_decomposed_mix(
             norm, nz_down, nz_up, lowrank, hc_count, use_combine,
-            fuse_down_activation=True, use_persistent=use_pers,
+            fuse_down_activation=True, use_persistent=False,
         )
         return mixed, (inj if inj is not None else hidden_states.new_empty((0, hc_count)))
     return _run_stock_textgr_mix(hidden_states, gamma, nd_down, nd_up, eps, lowrank, hc_count, use_combine)
@@ -593,9 +626,239 @@ class AscendTextGatedResidual(GatedResidual):
         return combine_final(hidden_states, block_output, injection, self.hc_count)
 
 
+_TEXTGR_AUTOCALIB_BUCKETS: tuple[int, ...] = (512, 1024, 2048, 4096)
+_TEXTGR_AUTOCALIB_WARMUP_ITERS = 1
+_TEXTGR_AUTOCALIB_MEASURE_ITERS = 3
+_TEXTGR_AUTOCALIB_MIN_SPEEDUP_MARGIN = 0.03
+_TEXTGR_AUTOCALIB_BUDGET_MS = 100.0
+_TEXTGR_AUTOCALIB_ATTEMPTED: set[tuple[str, int, int, int, bool, object]] = set()
+
+
+def _reset_textgr_autocalib_state() -> None:
+    """Clear process-local startup auto-calibration state (for unit tests)."""
+    _TEXTGR_AUTOCALIB_ATTEMPTED.clear()
+    set_calibrated_hc_prefill_min_rows(None)
+
+
+def _select_stable_crossover(
+    bucket_timings: Sequence[tuple[int, float, float]],
+    *,
+    min_speedup_margin: float = _TEXTGR_AUTOCALIB_MIN_SPEEDUP_MARGIN,
+) -> int:
+    """Return the smallest R* where decomposed stably beats stock for all probed R >= R*.
+
+    Each entry in ``bucket_timings`` is ``(rows, stock_ms, decomp_ms)``.
+    Returns ``0`` when decomposed does not stably win on the tail of the sweep.
+    """
+    if not bucket_timings:
+        return 0
+    ordered = sorted(bucket_timings, key=lambda item: item[0])
+    factor = 1.0 - float(min_speedup_margin)
+    wins = [
+        (stock_ms > 0.0 and decomp_ms > 0.0 and decomp_ms < stock_ms * factor)
+        for _rows, stock_ms, decomp_ms in ordered
+    ]
+    if not wins[-1]:
+        return 0
+    idx = len(wins) - 1
+    while idx > 0 and wins[idx - 1]:
+        idx -= 1
+    return int(ordered[idx][0])
+
+
+def _time_npu_op_pair(
+    event_cls,
+    stock_fn,
+    decomp_fn,
+    *,
+    warmup_iters: int = _TEXTGR_AUTOCALIB_WARMUP_ITERS,
+    measure_iters: int = _TEXTGR_AUTOCALIB_MEASURE_ITERS,
+) -> tuple[float, float]:
+    """Measure median NPU execution latency (ms) of stock vs decomposed via Event."""
+    for _ in range(max(0, warmup_iters)):
+        stock_fn()
+        decomp_fn()
+    stock_pairs = []
+    decomp_pairs = []
+    last_event = None
+    for _ in range(max(1, measure_iters)):
+        s_start = event_cls(enable_timing=True)
+        s_end = event_cls(enable_timing=True)
+        s_start.record()
+        stock_fn()
+        s_end.record()
+        stock_pairs.append((s_start, s_end))
+        d_start = event_cls(enable_timing=True)
+        d_end = event_cls(enable_timing=True)
+        d_start.record()
+        decomp_fn()
+        d_end.record()
+        decomp_pairs.append((d_start, d_end))
+        last_event = d_end
+    if last_event is not None:
+        sync_ev = getattr(last_event, "synchronize", None)
+        if callable(sync_ev):
+            sync_ev()
+        else:
+            npu_mod = getattr(torch, "npu", None)
+            sync_npu = getattr(npu_mod, "synchronize", None)
+            if callable(sync_npu):
+                sync_npu()
+    stock_ms = float(median(s.elapsed_time(e) for s, e in stock_pairs))
+    decomp_ms = float(median(s.elapsed_time(e) for s, e in decomp_pairs))
+    return stock_ms, decomp_ms
+
+
+def calibrate_textgr_prefill_threshold(
+    module: AscendTextGatedResidual,
+    *,
+    buckets: Sequence[int] = _TEXTGR_AUTOCALIB_BUCKETS,
+    warmup_iters: int = _TEXTGR_AUTOCALIB_WARMUP_ITERS,
+    measure_iters: int = _TEXTGR_AUTOCALIB_MEASURE_ITERS,
+    min_speedup_margin: float = _TEXTGR_AUTOCALIB_MIN_SPEEDUP_MARGIN,
+    budget_ms: float = _TEXTGR_AUTOCALIB_BUDGET_MS,
+) -> int | None:
+    """Auto-calibrate eager prefill TextGR crossover R* (~<=100ms) using torch.npu.Event.
+
+    Returns the calibrated threshold (``0`` if stock wins across the tail) or
+    ``None`` on ineligibility/error so callers safely fall back to the static
+    HardwareProfile default.
+    """
+    static_default = hc_decomposed_prefill_static_default()
+    if _in_aclgraph_capture_or_warmup() or torch.compiler.is_compiling():
+        return None
+    gamma = getattr(module, "_textgr_gamma", None)
+    nz_down = getattr(module, "_textgr_nz_down", None)
+    nz_up = getattr(module, "_textgr_nz_up", None)
+    nd_up = getattr(module, "_textgr_up", None)
+    if (
+        not getattr(module, "_textgr_enabled", False)
+        or gamma is None
+        or nz_down is None
+        or nz_up is None
+        or nd_up is None
+        or getattr(gamma.device, "type", None) != "npu"
+    ):
+        return None
+    event_cls = getattr(getattr(torch, "npu", None), "Event", None)
+    if not callable(event_cls):
+        logger.warning_once(
+            "TextGR prefill auto-calibration skipped (torch.npu.Event unavailable); "
+            "falling back to HardwareProfile static default (%d).",
+            static_default,
+        )
+        return None
+    ordered_buckets = tuple(sorted({int(b) for b in buckets if int(b) > 0}))
+    if not ordered_buckets:
+        return None
+
+    hidden_buf: torch.Tensor | None = None
+    try:
+        nd_down = module._merged_textgr_down()
+        eps = float(module.config.rms_norm_eps)
+        lowrank = int(module.config.hc_lowrank)
+        hc_count = int(module.hc_count)
+        use_combine = bool(module.use_combine)
+        timings: list[tuple[int, float, float]] = []
+        truncated = False
+        with torch.inference_mode():
+            hidden_buf = torch.full(
+                (ordered_buckets[-1], int(module.hyper_hidden_size)),
+                0.05,
+                dtype=torch.bfloat16,
+                device=gamma.device,
+            )
+            if not can_use_hc_persistent_norm(hidden_buf, gamma, hc_count):
+                logger.warning_once(
+                    "TextGR prefill auto-calibration skipped (persistent norm ineligible for shape); "
+                    "falling back to HardwareProfile static default (%d).",
+                    static_default,
+                )
+                return None
+            # One-shot JIT/workspace warmup on the smallest bucket before starting
+            # the timed sweep budget so cold Triton compilation does not truncate
+            # measurements of larger buckets.
+            if warmup_iters > 0:
+                x0 = hidden_buf[: ordered_buckets[0]]
+                _run_stock_textgr_mix(x0, gamma, nd_down, nd_up, eps, lowrank, hc_count, use_combine)
+                _run_decomposed_persistent_textgr_mix(x0, gamma, nz_down, nz_up, eps, lowrank, hc_count, use_combine)
+                sync_npu = getattr(getattr(torch, "npu", None), "synchronize", None)
+                if callable(sync_npu):
+                    sync_npu()
+            t0 = time.monotonic()
+            for idx, rows in enumerate(ordered_buckets):
+                if idx > 0 and (time.monotonic() - t0) * 1000.0 >= budget_ms:
+                    truncated = True
+                    break
+                x = hidden_buf[:rows]
+                stock_ms, decomp_ms = _time_npu_op_pair(
+                    event_cls,
+                    lambda x=x: _run_stock_textgr_mix(x, gamma, nd_down, nd_up, eps, lowrank, hc_count, use_combine),
+                    lambda x=x: _run_decomposed_persistent_textgr_mix(
+                        x, gamma, nz_down, nz_up, eps, lowrank, hc_count, use_combine
+                    ),
+                    warmup_iters=0 if idx == 0 else warmup_iters,
+                    measure_iters=measure_iters,
+                )
+                timings.append((rows, stock_ms, decomp_ms))
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        if truncated:
+            logger.warning_once(
+                "TextGR prefill auto-calibration exceeded %.1f ms budget before finishing sweep "
+                "(%.1f ms); falling back to HardwareProfile static default (%d).",
+                budget_ms,
+                elapsed_ms,
+                static_default,
+            )
+            return None
+        r_star = _select_stable_crossover(timings, min_speedup_margin=min_speedup_margin)
+        summary = ", ".join(f"R={r}:stock={s:.3f}ms/decomp={d:.3f}ms" for r, s, d in timings)
+        logger.info("TextGR prefill auto-calibration selected R*=%d in %.1f ms (%s)", r_star, elapsed_ms, summary)
+        return r_star
+    except Exception as exc:
+        logger.warning_once(
+            "TextGR prefill auto-calibration failed (%s); falling back to HardwareProfile static default (%d).",
+            exc,
+            static_default,
+        )
+        return None
+    finally:
+        del hidden_buf
+
+
+def _maybe_autocalibrate_textgr_prefill(prepared_modules: Sequence[AscendTextGatedResidual]) -> int:
+    """Run one-shot startup TextGR prefill R* calibration and refresh module thresholds."""
+    if not prepared_modules:
+        return hc_decomposed_prefill_min_rows()
+    if not hc_decomposed_prefill_autocalib_enabled():
+        return hc_decomposed_prefill_min_rows()
+    probe = next((m for m in prepared_modules if getattr(m, "use_combine", False)), prepared_modules[0])
+    gamma = getattr(probe, "_textgr_gamma", None)
+    if gamma is None:
+        return hc_decomposed_prefill_min_rows()
+    sig = (
+        str(gamma.device),
+        int(probe.hyper_hidden_size),
+        int(probe.config.hc_lowrank),
+        int(probe.hc_count),
+        bool(probe.use_combine),
+        gamma.dtype,
+    )
+    if sig not in _TEXTGR_AUTOCALIB_ATTEMPTED:
+        _TEXTGR_AUTOCALIB_ATTEMPTED.add(sig)
+        calibrated = calibrate_textgr_prefill_threshold(probe)
+        if calibrated is not None:
+            set_calibrated_hc_prefill_min_rows(calibrated)
+    resolved = hc_decomposed_prefill_min_rows()
+    for module in prepared_modules:
+        module._hc_decomposed_prefill_min_rows = resolved
+    return resolved
+
+
 def prepare_model_textgr_weights(model: torch.nn.Module) -> None:
     nz_bytes = 0
     nz_modules = 0
+    prepared_modules: list[AscendTextGatedResidual] = []
     for module in model.modules():
         if isinstance(module, AscendTextGatedResidual):
             module.prepare_textgr_weights()
@@ -605,5 +868,9 @@ def prepare_model_textgr_weights(model: torch.nn.Module) -> None:
                     raise RuntimeError("TextGR NZ preparation succeeded without both weights")
                 nz_modules += 1
                 nz_bytes += sum(weight.untyped_storage().nbytes() for weight in (nz_down, nz_up))
+                prepared_modules.append(module)
     if nz_modules:
         logger.info("Prepared TextGR FRACTAL_NZ copies for %d modules (%d bytes)", nz_modules, nz_bytes)
+        calibrator = globals().get("_maybe_autocalibrate_textgr_prefill")
+        if callable(calibrator):
+            calibrator(prepared_modules)
