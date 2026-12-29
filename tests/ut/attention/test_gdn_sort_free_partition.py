@@ -32,7 +32,12 @@ def _load_production_partition_fn():
         tree = ast.parse(_BUILDER_PATH.read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name == "_sort_free_binary_partition":
-                mod = ast.Module(body=[node], type_ignores=[])
+                future_ann = ast.ImportFrom(
+                    module="__future__",
+                    names=[ast.alias(name="annotations", asname=None)],
+                    level=0,
+                )
+                mod = ast.fix_missing_locations(ast.Module(body=[future_ann, node], type_ignores=[]))
                 ns: dict = {"torch": torch}
                 exec(compile(mod, str(_BUILDER_PATH), "exec"), ns)
                 return ns["_sort_free_binary_partition"]
@@ -108,6 +113,9 @@ class TestSortFreePartitionEquivalence(unittest.TestCase):
         self.assertIn("_sort_free_binary_partition(", src)
         self.assertNotIn("_stable_argsort_for_npu(spec_token_masks)", src)
         self.assertIn("as_tuple=True", src)
+        self.assertIn("spec_token_masks_cpu", src)
+        self.assertIn("device=query_start_loc.device", src)
+        self.assertIn("non_blocking=True", src)
 
     def test_fast_path_skips_torch_cat_and_padding_uses_fallback(self) -> None:
         mask = torch.tensor([False, True, False, True, False, True])
@@ -126,6 +134,36 @@ class TestSortFreePartitionEquivalence(unittest.TestCase):
         ref_ns_pad, ref_s_pad = _reference_argsort_partition(mask, 4)
         self.assertTrue(torch.equal(ref_ns_pad, got_ns_pad))
         self.assertTrue(torch.equal(ref_s_pad, got_s_pad))
+
+    def test_single_non_blocking_copy_to_target_device(self) -> None:
+        mask = torch.tensor([False, True, False, True, False, True], dtype=torch.bool)
+        target_device = torch.device("meta")
+        orig_cat = torch.cat
+        to_calls: list = []
+
+        class _SpyTensor:
+            def __init__(self, inner: torch.Tensor) -> None:
+                self._inner = inner
+                self.device = inner.device
+
+            def to(self, *args, **kwargs) -> torch.Tensor:
+                to_calls.append((kwargs.get("device"), kwargs.get("non_blocking")))
+                return self._inner.to(*args, **kwargs)
+
+        with patch.object(
+            torch,
+            "cat",
+            side_effect=lambda tensors, *args, **kwargs: _SpyTensor(orig_cat(tensors, *args, **kwargs)),
+        ):
+            got_ns, got_s = _sort_free_partition(mask, 3, device=target_device)
+
+        self.assertEqual(to_calls, [(target_device, True)])
+        self.assertEqual(got_ns.device, target_device)
+        self.assertEqual(got_s.device, target_device)
+        self.assertEqual(got_ns.shape, (3,))
+        self.assertEqual(got_s.shape, (3,))
+        self.assertEqual(got_ns.dtype, torch.int64)
+        self.assertEqual(got_s.dtype, torch.int64)
 
 
 if __name__ == "__main__":
