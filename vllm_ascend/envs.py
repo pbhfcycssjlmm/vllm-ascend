@@ -107,6 +107,12 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS": lambda: os.getenv("VLLM_ASCEND_HC_DECOMPOSED_PREFILL_MIN_ROWS", "0"),
     "VLLM_ASCEND_GDN_PREFILL_VFIRST_FALSE": _gdn_prefill_vfirst_false_env,
     "VLLM_ASCEND_GDN_PREFILL_FUSED_QKV_NORM": lambda: os.getenv("VLLM_ASCEND_GDN_PREFILL_FUSED_QKV_NORM", "0") == "1",
+    "VLLM_ASCEND_MOE_SHARED_ROUTED_QUANT_REUSE": lambda: (
+        os.getenv("VLLM_ASCEND_MOE_SHARED_ROUTED_QUANT_REUSE", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
+    "VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT": lambda: (
+        os.getenv("VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
     "VLLM_ASCEND_QSA_META_TRITON": lambda: os.getenv("VLLM_ASCEND_QSA_META_TRITON", "0") == "1",
     "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE": lambda: os.getenv("VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE", "0") == "1",
     "VLLM_ASCEND_MTP_W8A8_LM_HEAD": lambda: os.getenv("VLLM_ASCEND_MTP_W8A8_LM_HEAD", "0") == "1",

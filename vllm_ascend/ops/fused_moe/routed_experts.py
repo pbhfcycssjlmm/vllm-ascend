@@ -655,6 +655,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
         topk_after: torch.npu.Event | None = None,
         mega_gate: torch.nn.Module | None = None,
         prequantized_mx: tuple[torch.Tensor, ...] | None = None,
+        prequantized_a8: tuple[torch.Tensor, torch.Tensor] | None = None,
         image_token_mask: torch.Tensor | None = None,
     ):
         routes = getattr(_EXTRA_CTX, "draft_moe_comm_types", None)
@@ -667,6 +668,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
                     topk_after,
                     mega_gate=mega_gate,
                     prequantized_mx=prequantized_mx,
+                    prequantized_a8=prequantized_a8,
                     image_token_mask=image_token_mask,
                 )
         return self._forward_with_preselected_comm(
@@ -676,6 +678,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
             topk_after,
             mega_gate=mega_gate,
             prequantized_mx=prequantized_mx,
+            prequantized_a8=prequantized_a8,
             image_token_mask=image_token_mask,
         )
 
@@ -688,6 +691,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
         *,
         mega_gate: torch.nn.Module | None,
         prequantized_mx: tuple[torch.Tensor, ...] | None,
+        prequantized_a8: tuple[torch.Tensor, torch.Tensor] | None = None,
         image_token_mask: torch.Tensor | None = None,
     ):
         forward_context = get_forward_context()
@@ -708,6 +712,7 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
             sync_lora_context(self.quant_method, lora_context)
 
         num_source_tokens = hidden_states.shape[0]
+        orig_hidden_states = hidden_states
         prepare_quant_type = self.quant_type
         if (
             prepare_quant_type in (QuantType.W8A8, QuantType.W8A8MXFP)
@@ -781,6 +786,15 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
                 topk_weights, topk_ids, topk_done = self._select_experts_with_overlap(
                     hidden_states, router_logits, enable_force_load_balance, topk_after
                 )
+        if (
+            prequantized_a8 is not None
+            and mega_gate is None
+            and hidden_states is orig_hidden_states
+            and pertoken_scale is None
+            and not self.apply_router_weight_on_input
+            and isinstance(moe_comm_method, AllGatherCommImpl)
+        ):
+            hidden_states, pertoken_scale = prequantized_a8
         self.ascend_pertoken_scale = pertoken_scale
         self.ascend_mc2_mask = mc2_mask
         try:

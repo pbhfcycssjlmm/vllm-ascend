@@ -1552,6 +1552,7 @@ class AscendSharedExperts:
         early_reduce_scatter: bool = False,
         routed_output: torch.Tensor | None = None,
         routed_output_is_reduced: bool = False,
+        prequantized_gate_up_input: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         if self._megamoe_shared_weights_disposed:
             raise RuntimeError(
@@ -1567,7 +1568,15 @@ class AscendSharedExperts:
                     milestones,
                     mode,
                 )
-                gate_up_input = self._prepare_gate_up_input(hidden_states)
+                if (
+                    prequantized_gate_up_input is not None
+                    and mode is SharedExpertParallelMode.TENSOR_PARALLEL
+                    and local_dp_metadata is None
+                    and self._select_mlp_path() is SharedExpertMLPPath.A8_INT_FUSED
+                ):
+                    gate_up_input: LinearInput = prequantized_gate_up_input
+                else:
+                    gate_up_input = self._prepare_gate_up_input(hidden_states)
             prepared_execution = PreparedSharedExpertExecution(
                 hidden_states=hidden_states,
                 gate_up_input=gate_up_input,

@@ -35,12 +35,14 @@ from vllm.model_executor.layers.fused_moe.runner.moe_runner import _moe_forward_
 from vllm.triton_utils import HAS_TRITON
 from vllm.utils.torch_utils import direct_register_custom_op
 
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX, MoECommType, get_moe_comm_type_for_layer
 from vllm_ascend.device.device_config import get_ascend_device_type
 from vllm_ascend.device.hardware import AscendDeviceType
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.distributed.parallel_state import get_mc2_group
+from vllm_ascend.lora.fused_moe import has_lora
 from vllm_ascend.ops.fused_moe.dataclass.shared_experts import PreparedSharedExpertInput, RoutedMoEMilestones
 from vllm_ascend.ops.fused_moe.moe_comm_method import get_moe_comm_method, setup_moe_comm_method
 from vllm_ascend.ops.fused_moe.moe_mlp import maybe_record_event
@@ -49,11 +51,19 @@ from vllm_ascend.ops.fused_moe.routed_experts_capture import collect_local_routi
 from vllm_ascend.ops.fused_moe.shared_experts import (
     AscendSharedExperts,
     PreparedSharedExpertExecution,
+    SharedExpertMLPPath,
     SharedExpertParallelMode,
     SubmittedSharedExpertGateUp,
     shared_expert_gate_add_is_local,
 )
+from vllm_ascend.quantization.quant_type import QuantType
 from vllm_ascend.utils import super_kernel_scope
+
+
+def _run_dynamic_int8_quant(hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    import torch_npu
+
+    return torch_npu.npu_dynamic_quant(hidden_states)
 
 
 def _ascend_moe_forward_shared_sp_fake(
@@ -776,6 +786,50 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
             shared_input_ready,
         )
 
+    def _can_share_a8_int_quant(
+        self,
+        hidden_states: torch.Tensor,
+        shared_hidden_states: torch.Tensor,
+        multistream_overlap: bool,
+    ) -> bool:
+        """Whether routed and A8_INT_FUSED shared experts can share one dynamic INT8 quant.
+
+        Strictly opt-in via ``VLLM_ASCEND_MOE_SHARED_ROUTED_QUANT_REUSE`` and gated
+        by ``HardwareCapability.GRAPH_NORM_QUANT_FUSION`` plus local AllGather
+        invariants so Stock and distributed/LoRA/overlap paths remain untouched.
+        """
+        if (
+            not ascend_envs.VLLM_ASCEND_MOE_SHARED_ROUTED_QUANT_REUSE
+            or envs.VLLM_BATCH_INVARIANT
+            or multistream_overlap
+            or self.ascend_shared_experts is None
+            or self._megamoe_shared_expert_fused
+            or shared_hidden_states is not hidden_states
+            or not get_current_hardware_profile().supports(HardwareCapability.GRAPH_NORM_QUANT_FUSION)
+        ):
+            return False
+        routed_scheme = getattr(getattr(self.routed_experts, "quant_method", None), "quant_method", None)
+        if (
+            hidden_states.ndim != 2
+            or hidden_states.shape[0] <= 0
+            or hidden_states.dtype not in (torch.bfloat16, torch.float16)
+            or self.quant_type not in (QuantType.W8A8, QuantType.W4A8)
+            or getattr(routed_scheme, "act_quant_type", None) is not torch.int8
+            or self.ascend_shared_experts._select_mlp_path() is not SharedExpertMLPPath.A8_INT_FUSED
+        ):
+            return False
+        if (
+            has_lora(getattr(self.routed_experts, "_ascend_moe_lora_context", None))
+            or has_lora(self.ascend_shared_experts.lora_context)
+            or getattr(self.routed_experts, "apply_router_weight_on_input", False)
+            or self.moe_config.is_sequence_parallel
+            or self.moe_config.dp_size != 1
+            or self.moe_config.pcp_size != 1
+            or self.moe_config.tp_group.world_size != 1
+        ):
+            return False
+        return get_moe_comm_type_for_layer(_EXTRA_CTX, self.layer_name) is MoECommType.ALLGATHER
+
     def _prepare_router_and_milestones(
         self,
         prepared_shared_input: PreparedSharedExpertInput,
@@ -894,10 +948,19 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
                     router_logits,
                 )
             )
+            prequantized_a8 = None
+            if submitted_gate_up is None and self._can_share_a8_int_quant(
+                hidden_states, shared_hidden_states, multistream_overlap
+            ):
+                prequantized_a8 = _run_dynamic_int8_quant(hidden_states)
+            routed_kwargs = {}
+            if prequantized_a8 is not None:
+                routed_kwargs["prequantized_a8"] = prequantized_a8
             routed_out, milestones = self.routed_experts.forward_impl(
                 hidden_states=hidden_states,
                 router_logits=router_logits,
                 input_ids=input_ids,
+                **routed_kwargs,
             )
             assert isinstance(milestones, RoutedMoEMilestones)
             milestones.shared_input_ready = shared_input_ready
@@ -937,10 +1000,14 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
                 # forward to avoid computing it twice.
                 shared_out = None
             elif submitted_gate_up is None:
+                shared_kwargs = {}
+                if prequantized_a8 is not None:
+                    shared_kwargs["prequantized_gate_up_input"] = prequantized_a8
                 shared_out = self.ascend_shared_experts.forward(
                     prepared_shared_input,
                     milestones,
                     defer_output_wait=defer_shared_output_wait,
+                    **shared_kwargs,
                     **gate_add_kwargs,
                 )
             else:

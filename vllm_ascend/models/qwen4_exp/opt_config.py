@@ -58,6 +58,34 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         affects_compile=False,
         description="Fused persistent Triton Q/K/V transpose + L2-norm for fused CANN GDN prefill.",
     ),
+    "moe_shared_routed_quant_reuse": OptFeatureSpec(
+        key="moe_shared_routed_quant_reuse",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_MOE_SHARED_ROUTED_QUANT_REUSE",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description=(
+            "Reuse a single dynamic INT8 activation quantization across routed and "
+            "A8_INT_FUSED shared experts in local AllGather MoE layers (eliminates "
+            "duplicate per-layer quant and halves init_routing input bandwidth)."
+        ),
+    ),
+    "ple_prepack_conv_weight": OptFeatureSpec(
+        key="ple_prepack_conv_weight",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description=(
+            "Cache tap-major [K, C] dtype-matched PLE short-conv weights across "
+            "steps (refill_derived + version-guarded) to eliminate per-layer "
+            "Transpose/Cast kernels."
+        ),
+    ),
     "qsa_metadata_triton": OptFeatureSpec(
         key="qsa_metadata_triton",
         domain="kernels",
@@ -299,6 +327,14 @@ def gdn_prefill_vfirst_false(env: Mapping[str, str] | None = None) -> bool:
 
 def gdn_prefill_fused_qkv_norm(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("gdn_prefill_fused_qkv_norm", env=env))
+
+
+def moe_shared_routed_quant_reuse(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("moe_shared_routed_quant_reuse", env=env))
+
+
+def ple_prepack_conv_weight(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("ple_prepack_conv_weight", env=env))
 
 
 def qsa_metadata_triton(env: Mapping[str, str] | None = None) -> bool:

@@ -26,6 +26,26 @@
       "sunset_condition": "Remove opt-in gate once fused QKV+L2norm is enabled by default upstream.",
       "status": "experimental_optin"
     },
+    "moe_shared_routed_quant_reuse": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_MOE_SHARED_ROUTED_QUANT_REUSE",
+      "legacy_aliases": [],
+      "serving_value": "Shares one npu_dynamic_quant INT8 activation tensor across routed (quant_mode=-1 init_routing) and A8_INT_FUSED shared experts in local AllGather MoE layers (saves 40 quant passes and ~1.98 GB/step HBM traffic at 8K prefill on Qwen4-35B-A3B without altering stock paths).",
+      "upstream_pr": "pending_e2e_certification",
+      "upstream_replacement": "Manual fast-path MoE shared+routed dynamic INT8 activation reuse in AscendMoERunner",
+      "sunset_condition": "Remove opt-in gate once upstream enables shared+routed INT8 activation reuse by default.",
+      "status": "experimental_optin"
+    },
+    "ple_prepack_conv_weight": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT",
+      "legacy_aliases": [],
+      "serving_value": "Caches tap-major [K, C] dtype-matched PLE short-conv weights via refill_derived with tensor-version invalidation, eliminating per-layer per-step Transpose + Cast kernels on prefill, decode, and spec paths (100% bitwise identical).",
+      "upstream_pr": "pending_e2e_certification",
+      "upstream_replacement": "Pre-packed tap-major PLE short-conv weights in Ascend PLE wrapper and triton_ple",
+      "sunset_condition": "Remove opt-in gate once upstream pre-packs PLE short-conv weights at load time.",
+      "status": "experimental_optin"
+    },
     "qsa_metadata_triton": {
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_QSA_META_TRITON",

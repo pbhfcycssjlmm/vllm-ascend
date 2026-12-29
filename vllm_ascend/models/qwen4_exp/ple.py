@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import replace
 from functools import wraps
@@ -28,6 +29,7 @@ import torch_npu
 from vllm.distributed import get_pcp_group
 from vllm.logger import logger
 from vllm.model_executor.layers.mamba.checkpoint import MambaPrefillCheckpointExporter
+from vllm.model_executor.utils import refill_derived
 from vllm.models.qwen4_exp.amd.ple_layer import Qwen4ExpPLELayer
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.attention.backends.short_conv_attn import (
@@ -37,11 +39,19 @@ from vllm.v1.attention.backends.short_conv_attn import (
 from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 
 from vllm_ascend.attention.utils import wait_for_kv_layer_from_connector
+from vllm_ascend.models.qwen4_exp.opt_config import ple_prepack_conv_weight
 from vllm_ascend.ops.recurrent_pcp import PCPRecurrentMetadataBuilderMixin, pcp_gather_tokens, pcp_scatter_tokens
 from vllm_ascend.ops.triton_ple import (
     ple_conv_decode,
     ple_conv_prefill,
     ple_conv_spec,
+)
+
+# Call-scoped bridge passing a pre-transposed [K, C] weight tensor across
+# upstream Qwen4ExpPLELayer._short_conv_dilated_dispatch without altering its
+# signature. Stores (id(conv_weights_ck), weights_by_tap_kc).
+_PREPACKED_PLE_WEIGHTS: ContextVar[tuple[int, torch.Tensor] | None] = ContextVar(
+    "ascend_prepacked_ple_weights", default=None
 )
 
 
@@ -52,7 +62,48 @@ class _AscendPLECheckpointExporter(MambaPrefillCheckpointExporter):
         super().export(checkpoint, conv_state=conv_state.transpose(-1, -2), **kwargs)
 
 
+def _get_or_update_prepacked_ple_weights(
+    layer: Any,
+    target_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Cache dtype-matched [C, K] and tap-major [K, C] PLE conv weights on the layer.
+
+    Keyed by (data_ptr, _version, shape, raw_dtype, target_dtype, device) so
+    in-place weight reloads or RL updates invalidate and refill in place via
+    ``refill_derived`` (preserving ACLGraph-captured addresses while keeping
+    derived state out of level-2 sleep buffer backups).
+    """
+    raw_weight = layer.conv1d.weight
+    cache_key = (
+        raw_weight.data_ptr(),
+        getattr(raw_weight, "_version", -1),
+        tuple(raw_weight.shape),
+        raw_weight.dtype,
+        target_dtype,
+        raw_weight.device,
+    )
+    if (
+        getattr(layer, "_ascend_ple_weight_cache_key", None) != cache_key
+        or getattr(layer, "_ascend_ple_weights_ck", None) is None
+        or getattr(layer, "_ascend_ple_weights_by_tap", None) is None
+    ):
+        conv_ck = raw_weight.squeeze(1)
+        if conv_ck.dtype != target_dtype:
+            conv_ck = conv_ck.to(dtype=target_dtype)
+        packed_tap = conv_ck.transpose(0, 1).contiguous()
+        refill_derived(layer, "_ascend_ple_weights_by_tap", packed_tap)
+        layer._ascend_ple_weights_ck = conv_ck
+        layer._ascend_ple_weight_cache_key = cache_key
+    return layer._ascend_ple_weights_ck, layer._ascend_ple_weights_by_tap
+
+
 def _ple_conv_ascend(*args: Any, mode: Literal["decode", "spec", "prefill"], **kwargs: Any) -> None:
+    if "weights_by_tap" not in kwargs:
+        prepacked = _PREPACKED_PLE_WEIGHTS.get()
+        if prepacked is not None:
+            conv_weights = kwargs.get("conv_weights", args[3] if len(args) > 3 else None)
+            if conv_weights is not None and id(conv_weights) == prepacked[0]:
+                kwargs["weights_by_tap"] = prepacked[1]
     if mode == "prefill":
         if getattr(kwargs.get("conv_state"), "_ple_skip_writeback", False):
             kwargs["write_back"] = False
@@ -280,8 +331,11 @@ def _wrap_ple_short_conv(original: Callable[..., Any]) -> Callable[..., Any]:
     ) -> None:
         # PLE runs before attention in the same decoder layer.
         wait_for_kv_layer_from_connector(self.prefix)
+        prepack_enabled = ple_prepack_conv_weight()
         previous = _get_allow_internal_format()
-        _set_allow_internal_format(False)
+        if not prepack_enabled or previous:
+            _set_allow_internal_format(False)
+        prepack_token = None
         try:
             from vllm.forward_context import get_forward_context
             from vllm.model_executor.layers.mamba.mamba_utils import (
@@ -323,7 +377,11 @@ def _wrap_ple_short_conv(original: Callable[..., Any]) -> Callable[..., Any]:
             # dimension so the triton kernels index it without a transpose.
             if is_conv_state_dim_first():
                 conv_state = conv_state.transpose(-1, -2)
-            conv_weights = self.conv1d.weight.squeeze(1)
+            if prepack_enabled and not torch.compiler.is_compiling():
+                conv_weights, weights_by_tap = _get_or_update_prepacked_ple_weights(self, inputs.dtype)
+                prepack_token = _PREPACKED_PLE_WEIGHTS.set((id(conv_weights), weights_by_tap))
+            else:
+                conv_weights = self.conv1d.weight.squeeze(1).to(dtype=inputs.dtype)
 
             state_capacity = self.conv_state_len + self.num_spec_tokens
             if state_capacity > 0:
@@ -352,7 +410,7 @@ def _wrap_ple_short_conv(original: Callable[..., Any]) -> Callable[..., Any]:
                 outer_residual=None if use_pcp else outer_residual,
                 metadata=layer_attn_metadata,
                 conv_state=conv_state,
-                conv_weights=conv_weights.to(dtype=inputs.dtype),
+                conv_weights=conv_weights,
             )
             if global_pcp:
                 conv_residual = pcp_scatter_tokens(conv_residual, pcp_size, self.prefix)
@@ -362,7 +420,10 @@ def _wrap_ple_short_conv(original: Callable[..., Any]) -> Callable[..., Any]:
                     residual.add_(outer_residual)
             return None
         finally:
-            _set_allow_internal_format(previous)
+            if prepack_token is not None:
+                _PREPACKED_PLE_WEIGHTS.reset(prepack_token)
+            if not prepack_enabled or previous:
+                _set_allow_internal_format(previous)
 
     return wrapped
 

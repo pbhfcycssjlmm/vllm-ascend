@@ -3,6 +3,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Ascend project
 """Ascend-friendly Qwen PLE short convolution."""
 
+from __future__ import annotations
+
 import torch
 from vllm.triton_utils import tl, triton
 from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
@@ -18,6 +20,24 @@ def _ple_vectorcore_num() -> int:
         return get_vectorcore_num()
     except AssertionError:
         return 64
+
+
+def _resolve_weights_by_tap(
+    conv_weights: torch.Tensor,
+    weights_by_tap: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Return contiguous tap-major [K, C] weights, reusing a pre-packed tensor when valid."""
+    if (
+        weights_by_tap is not None
+        and weights_by_tap.ndim == 2
+        and conv_weights.ndim == 2
+        and tuple(weights_by_tap.shape) == (conv_weights.shape[1], conv_weights.shape[0])
+        and weights_by_tap.dtype == conv_weights.dtype
+        and weights_by_tap.device == conv_weights.device
+        and weights_by_tap.is_contiguous()
+    ):
+        return weights_by_tap
+    return conv_weights.transpose(0, 1).contiguous()
 
 
 @triton.jit
@@ -731,6 +751,7 @@ def ple_conv_spec(
     has_initial_states: torch.Tensor | None = None,
     spec_query_len: int = 1,
     token_indices: torch.Tensor | None = None,
+    weights_by_tap: torch.Tensor | None = None,
 ) -> None:
     """Run speculative short conv with channel-contiguous weights and a
     separate (race-free) state writeback."""
@@ -752,7 +773,7 @@ def ple_conv_spec(
     binary_search_iters = max(num_reqs, 1).bit_length()
 
     state_idx_stride = state_indices.stride(0)
-    weights_by_tap = conv_weights.transpose(0, 1).contiguous()
+    weights_by_tap = _resolve_weights_by_tap(conv_weights, weights_by_tap)
 
     _ple_conv_spec_kernel[(T, triton.cdiv(C, BLOCK_C))](
         inputs,
@@ -816,6 +837,7 @@ def ple_conv_prefill(
     has_initial_states: torch.Tensor | None = None,
     token_indices: torch.Tensor | None = None,
     write_back: bool = True,
+    weights_by_tap: torch.Tensor | None = None,
 ) -> None:
     """Write activated convolution into residual and optionally update state.
     A non-None outer_residual enables both fused residual additions.
@@ -842,7 +864,7 @@ def ple_conv_prefill(
 
     # Constexpr flags eliminate accesses to optional None arguments. Without a
     # token map, state_indices is an unused but device-resident placeholder.
-    weights_by_tap = conv_weights.transpose(0, 1).contiguous()
+    weights_by_tap = _resolve_weights_by_tap(conv_weights, weights_by_tap)
     vcn = _ple_vectorcore_num()
     if vcn < T:
         pers_block_c = 2048 if C >= 2048 else (1024 if C >= 1024 else BLOCK_C)
@@ -963,6 +985,7 @@ def ple_conv_decode(
     has_initial_states: torch.Tensor | None = None,
     spec_query_len: int = 1,
     token_indices: torch.Tensor | None = None,
+    weights_by_tap: torch.Tensor | None = None,
 ) -> None:
     """Run decode with channel-contiguous weights and fused state writeback."""
     T, C = inputs.shape
@@ -975,7 +998,7 @@ def ple_conv_decode(
             f"conv_state must have shape [slots, window, channels], with channels={C} and window >= {state_len}"
         )
     state_bs, state_ws, state_cs = conv_state.stride()
-    weights_by_tap = conv_weights.transpose(0, 1).contiguous()
+    weights_by_tap = _resolve_weights_by_tap(conv_weights, weights_by_tap)
     _ple_conv_decode_kernel[(T, triton.cdiv(C, PLE_BLOCK_C))](
         inputs,
         conv_state,

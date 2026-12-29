@@ -420,7 +420,11 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
     TOUCHED_PY_FILES = (
         "vllm_ascend/models/qwen4_exp/opt_config.py",
         "vllm_ascend/compilation/compiler_interface.py",
+        "vllm_ascend/ops/fused_moe/fused_moe.py",
         "vllm_ascend/ops/fused_moe/shared_experts.py",
+        "vllm_ascend/ops/fused_moe/routed_experts.py",
+        "vllm_ascend/ops/triton_ple.py",
+        "vllm_ascend/models/qwen4_exp/ple.py",
         "vllm_ascend/device/device_op.py",
         "vllm_ascend/ops/triton/qwen4_exp/qsa_meta.py",
         "vllm_ascend/models/qwen4_exp/hc_fused.py",
@@ -451,6 +455,7 @@ class TestTouchedFilesSyntaxAndHygiene(unittest.TestCase):
         "vllm_ascend/platform.py",
         "vllm_ascend/envs.py",
         "tests/ut/models/qwen4_exp/test_qwen4_opt_framework.py",
+        "tests/ut/models/qwen4_exp/test_qwen4_fusion_port.py",
     )
 
     def test_py_compile_all_touched_python_files(self) -> None:
