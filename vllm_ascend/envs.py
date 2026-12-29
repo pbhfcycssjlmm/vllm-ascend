@@ -120,6 +120,8 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY": lambda: os.getenv("VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY", "0") == "1",
     "VLLM_ASCEND_PREFILL_MTP_KV_ONLY": lambda: os.getenv("VLLM_ASCEND_PREFILL_MTP_KV_ONLY", "0") == "1",
     "VLLM_ASCEND_MTP_TRUNC_VOCAB_MAP": lambda: os.getenv("VLLM_ASCEND_MTP_TRUNC_VOCAB_MAP", ""),
+    "VLLM_ASCEND_DYNAMIC_MTP": lambda: os.getenv("VLLM_ASCEND_DYNAMIC_MTP", "0") == "1",
+    "VLLM_ASCEND_DYNAMIC_MTP_CONFIG": lambda: os.getenv("VLLM_ASCEND_DYNAMIC_MTP_CONFIG", ""),
     "VLLM_ASCEND_PINNED_SLAB_PACK": lambda: os.getenv("VLLM_ASCEND_PINNED_SLAB_PACK", "0") == "1",
     "VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN": lambda: os.getenv("VLLM_ASCEND_MAMBA_OFFLOAD_REPLAY_ALIGN", "0") == "1",
     "VLLM_ASCEND_MOONCAKE_KV_BOTH": lambda: os.getenv("VLLM_ASCEND_MOONCAKE_KV_BOTH", "0") == "1",

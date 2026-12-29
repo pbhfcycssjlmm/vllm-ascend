@@ -88,18 +88,26 @@ def _compute_decode_cudagraph_batch_sizes(vllm_config: VllmConfig) -> list[int]:
     uniform_decode_query_len = num_spec_tokens + 1
     max_num_tokens = vllm_config.scheduler_config.max_num_seqs * uniform_decode_query_len
     compilation_config = vllm_config.compilation_config
+    query_lens_getter = getattr(vllm_config, "get_decode_cudagraph_query_lens", None)
+    if callable(query_lens_getter):
+        decode_query_lens = query_lens_getter(uniform_decode_query_len)
+    else:
+        decode_query_lens = {uniform_decode_query_len: vllm_config.scheduler_config.max_num_seqs}
+    query_lens = sorted(q for q in decode_query_lens if q > 0) or [uniform_decode_query_len]
+    min_query_len = query_lens[0]
     capture_sizes = set(compilation_config.cudagraph_capture_sizes)
     if compilation_config.cudagraph_mode.separate_routine():
         # V2 uniform decode capture rounds token counts up to the query length.
         # With MTP5, for example, configured size 56 captures 60 tokens. Keep
         # the raw sizes as well for routines that do not perform this rounding.
         max_capture_size = compilation_config.max_cudagraph_capture_size
-        capture_sizes.update(
-            rounded
-            for size in compilation_config.cudagraph_capture_sizes
-            if (rounded := round_up(size, uniform_decode_query_len)) <= max_capture_size
-        )
-    return sorted(x for x in capture_sizes if max_num_tokens >= x >= uniform_decode_query_len)
+        for query_len in query_lens:
+            capture_sizes.update(
+                rounded
+                for size in compilation_config.cudagraph_capture_sizes
+                if (rounded := round_up(size, query_len)) <= max_capture_size
+            )
+    return sorted(x for x in capture_sizes if max_num_tokens >= x >= min_query_len)
 
 
 def _configure_backend(

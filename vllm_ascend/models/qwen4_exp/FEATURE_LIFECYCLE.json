@@ -156,6 +156,26 @@
       "sunset_condition": "Delete once upstream vLLM/vLLM-Ascend supports native truncated draft vocab maps.",
       "status": "active_optin_domain_preset"
     },
+    "dynamic_mtp": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_DYNAMIC_MTP",
+      "legacy_aliases": [],
+      "serving_value": "MRV2 batch/multimodal/acceptance-adaptive dynamic MTP depth controller (k=1/2->0) with zero ACLGraph re-capture tax, hysteresis anti-thrashing, and lossless target verification.",
+      "upstream_pr": "pending_silicon_ab_certification",
+      "upstream_replacement": "Upstream vLLM/vLLM-Ascend dynamic speculative decoding + multimodal/acceptance controller",
+      "sunset_condition": "Remove opt-in hook once upstream vLLM Scheduler & MRV2 adopt hysteresis/multimodal/acceptance-aware dynamic speculative decoding.",
+      "status": "experimental_optin"
+    },
+    "dynamic_mtp_config": {
+      "domain": "speculative_mtp",
+      "canonical_env": "VLLM_ASCEND_DYNAMIC_MTP_CONFIG",
+      "legacy_aliases": [],
+      "serving_value": "JSON/KV tuning surface for VLLM_ASCEND_DYNAMIC_MTP (schedule tiers, hysteresis_reqs, min_hold_steps, encoder/MM/acceptance guards).",
+      "upstream_pr": "pending_silicon_ab_certification",
+      "upstream_replacement": "Upstream SpeculativeConfig dynamic speculative decoding fields",
+      "sunset_condition": "Retire alongside VLLM_ASCEND_DYNAMIC_MTP once promoted to SpeculativeConfig.",
+      "status": "experimental_optin"
+    },
     "hybrid_l2_offload": {
       "domain": "tiered_kv_offload",
       "canonical_env": "CLI:--kv-transfer-config OffloadingConnector",

@@ -199,6 +199,26 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         affects_compile=True,
         description="Path to domain-calibrated 256-aligned truncated draft vocab map JSON.",
     ),
+    "dynamic_mtp": OptFeatureSpec(
+        key="dynamic_mtp",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_DYNAMIC_MTP",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description="MRV2 batch/multimodal/acceptance-adaptive dynamic MTP depth controller (k=1/2->0).",
+    ),
+    "dynamic_mtp_config": OptFeatureSpec(
+        key="dynamic_mtp_config",
+        domain="speculative_mtp",
+        canonical_env="VLLM_ASCEND_DYNAMIC_MTP_CONFIG",
+        aliases=(),
+        kind="str",
+        default="",
+        affects_compile=False,
+        description="JSON/KV policy overrides for MRV2 dynamic MTP (schedule, hysteresis, ViT/MM/accept guards).",
+    ),
     "hybrid_l2_offload": OptFeatureSpec(
         key="hybrid_l2_offload",
         domain="tiered_kv_offload",
@@ -457,6 +477,14 @@ def mtp_buf_outside_compile(env: Mapping[str, str] | None = None) -> bool:
 
 def mtp_trunc_vocab_map(env: Mapping[str, str] | None = None) -> str:
     return str(get_feature_value("mtp_trunc_vocab_map", env=env))
+
+
+def dynamic_mtp_enabled(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("dynamic_mtp", env=env))
+
+
+def dynamic_mtp_config_str(env: Mapping[str, str] | None = None) -> str:
+    return str(get_feature_value("dynamic_mtp_config", env=env))
 
 
 def mtp_w8a8_lm_head(env: Mapping[str, str] | None = None) -> bool:

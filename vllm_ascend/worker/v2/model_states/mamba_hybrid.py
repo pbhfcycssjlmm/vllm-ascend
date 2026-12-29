@@ -582,6 +582,8 @@ class AscendMambaHybridModelState(MambaHybridModelState, AscendModelState):
             if cudagraph_mode == CUDAGraphMode.FULL and num_reqs > input_batch.num_reqs and spec_decode_mask.all():
                 padded_query_lens = np.diff(input_batch.query_start_loc_np[: num_reqs + 1])[input_batch.num_reqs :]
                 expected_query_len = num_scheduled_spec_tokens + 1
+                if input_batch.num_reqs > 0 and np.all(scheduled_tokens == scheduled_tokens[0]):
+                    expected_query_len = int(scheduled_tokens[0])
                 if np.all(padded_query_lens == expected_query_len):
                     num_decode_draft_tokens_np[input_batch.num_reqs :] = padded_query_lens - 1
             num_decode_draft_tokens_cpu = torch.from_numpy(num_decode_draft_tokens_np)

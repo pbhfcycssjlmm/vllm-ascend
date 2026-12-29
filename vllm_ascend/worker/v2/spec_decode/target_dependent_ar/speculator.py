@@ -35,6 +35,7 @@ from vllm.v1.worker.gpu.block_table import BlockTables
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
+from vllm.v1.worker.gpu.spec_decode.autoregressive.cudagraph_utils import SpeculatorBatchDescriptor
 from vllm.v1.worker.gpu.spec_decode.target_dependent_ar.speculator import (
     TargetDependentARSpeculator,
 )
@@ -127,6 +128,9 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         self.input_batch: InputBatch | None = None
         self._eplb_source_is_padding: torch.Tensor | None = None
         self._eplb_dummy_run = False
+        from vllm_ascend.worker.v2.spec_decode.dynamic_mtp import DynamicMTPConfig
+
+        self._skip_draft_prefill_on_zero: bool = DynamicMTPConfig.from_env().skip_draft_prefill_on_zero
         self._sparse_kv_offload_metadata = SparseKVOffloadMetadata(
             enabled=get_ascend_config().sparse_kv_offload_config.enabled,
             num_steps=self.num_speculative_steps,
@@ -308,6 +312,16 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         """
         self.input_batch = input_batch
         self._eplb_dummy_run = dummy_run
+        if num_speculative_tokens == 0 and not dummy_run and not is_profile and self.dp_size == 1:
+            skip_prefill = getattr(self, "_skip_draft_prefill_on_zero", None)
+            if skip_prefill is None:
+                from vllm_ascend.worker.v2.spec_decode.dynamic_mtp import DynamicMTPConfig
+
+                skip_prefill = DynamicMTPConfig.from_env().skip_draft_prefill_on_zero
+                self._skip_draft_prefill_on_zero = skip_prefill
+            if skip_prefill:
+                self.draft_tokens[: input_batch.num_reqs].fill_(-1)
+                return self.draft_tokens[: input_batch.num_reqs]
         # PCP can change the draft prefill token layout and uniform decode
         # shape. Negotiate its DP agreement instead of reusing the target's.
         sync_state = None if self.pcp_manager is not None else dp_sync_state
@@ -555,11 +569,26 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         """
         if batch_desc.cg_mode == CUDAGraphMode.FULL:
             assert self.decode_cudagraph_manager is not None
-            # An idle-DP dummy batch carries more target rows than the draft
-            # decode prepared; publish the prepared count for the replay.
-            with draft_metadata_request_count(self, num_reqs, reset_fia_lengths=False):
-                self.decode_cudagraph_manager.run_fullgraph(batch_desc)
-            return
+            if getattr(self.decode_cudagraph_manager, "_specialized_spec_tokens", False) and not isinstance(
+                batch_desc, SpeculatorBatchDescriptor
+            ):
+                target_steps = num_speculative_steps or self.num_speculative_steps
+                specialize = getattr(self.decode_cudagraph_manager, "specialize_spec_tokens", None)
+                if callable(specialize):
+                    batch_desc = specialize(batch_desc, target_steps)
+                else:
+                    candidate = SpeculatorBatchDescriptor(**vars(batch_desc), num_speculative_tokens=target_steps)
+                    batch_desc = (
+                        candidate
+                        if candidate in self.decode_cudagraph_manager.graphs
+                        else replace(batch_desc, cg_mode=CUDAGraphMode.NONE)
+                    )
+            if batch_desc.cg_mode == CUDAGraphMode.FULL:
+                # An idle-DP dummy batch carries more target rows than the draft
+                # decode prepared; publish the prepared count for the replay.
+                with draft_metadata_request_count(self, num_reqs, reset_fia_lengths=False):
+                    self.decode_cudagraph_manager.run_fullgraph(batch_desc)
+                return
         # vLLM #60335 added `num_speculative_steps` on main.
         super()._multi_step_decode(
             num_reqs,
@@ -801,11 +830,18 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         is_draft_model_prefill: bool,
         *,
         num_tokens: int | None = None,
+        num_speculative_steps: int | None = None,
     ) -> ContextSource | SharedSource:
         if self.use_dcp and self.attn_architecture == "MLA" and is_draft_model_prefill:
             return ContextSource(draft_attn_metadata)
         return SharedSource(
-            self.build_fia_params(num_reqs_padded, draft_attn_metadata, is_draft_model_prefill, num_tokens=num_tokens)
+            self.build_fia_params(
+                num_reqs_padded,
+                draft_attn_metadata,
+                is_draft_model_prefill,
+                num_tokens=num_tokens,
+                num_speculative_steps=num_speculative_steps,
+            )
         )
 
     # TODO: Move build_fia_params and build_fia_params_dcp out of the
@@ -817,10 +853,16 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         is_draft_model_prefill: bool,
         *,
         num_tokens: int | None = None,
+        num_speculative_steps: int | None = None,
     ) -> list[dict[str, Any]]:
         """Build all draft steps' FIA parameters for a single graph update."""
         if self.use_dcp and self.attn_architecture == "MLA":
-            return self.build_fia_params_dcp(num_reqs_padded, draft_attn_metadata, is_draft_model_prefill)
+            return self.build_fia_params_dcp(
+                num_reqs_padded,
+                draft_attn_metadata,
+                is_draft_model_prefill,
+                num_speculative_steps=num_speculative_steps,
+            )
         if is_draft_model_prefill:
             prefill_fia_params: list[dict[str, Any]] = []
             for layer_name, metadata in draft_attn_metadata.items():
@@ -842,8 +884,9 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         assert self.input_batch is not None
         num_reqs = active_draft_request_count(self)
         query_start_loc = list(range(1, num_reqs_padded + 1))
+        steps = self.num_speculative_steps if num_speculative_steps is None else num_speculative_steps
         fia_params: list[dict[str, Any]] = []
-        for step in range(1, self.num_speculative_steps):
+        for step in range(1, steps):
             seq_lens = [
                 min(int(seq_len) + step, self.max_model_len) for seq_len in self.input_batch.seq_lens_np[:num_reqs]
             ]
@@ -866,6 +909,8 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         num_reqs_padded: int,
         draft_attn_metadata: dict[str, Any],
         is_draft_model_prefill: bool,
+        *,
+        num_speculative_steps: int | None = None,
     ) -> list[dict[str, Any]]:
         """Build MLA DCP draft decode attention parameters."""
         assert self.dcp_manager is not None
@@ -873,8 +918,9 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
         assert self.input_batch is not None
         parallel_config = self.draft_vllm_config.parallel_config
         num_reqs = active_draft_request_count(self)
+        steps = self.num_speculative_steps if num_speculative_steps is None else num_speculative_steps
         fia_params: list[dict[str, Any]] = []
-        for step in range(1, self.num_speculative_steps):
+        for step in range(1, steps):
             seq_lens = [
                 min(int(seq_len) + step, self.max_model_len) for seq_len in self.input_batch.seq_lens_np[:num_reqs]
             ]
