@@ -224,9 +224,17 @@ def apply_greedy_sampler_patch(
         pos: Any,
         top_k: Any,
         top_p: Any,
-        has_topp_only_rows: bool,
-        use_fused_sampler: bool,
+        *rest: Any,
+        **kwargs: Any,
     ) -> tuple[Any, Any]:
+        # Support both 7-arg upstream Sampler._sample_random (no has_topp_only_rows)
+        # and 8-arg variants (has_topp_only_rows, use_fused_sampler).
+        if "use_fused_sampler" in kwargs:
+            use_fused_sampler = bool(kwargs["use_fused_sampler"])
+        elif rest:
+            use_fused_sampler = bool(rest[-1])
+        else:
+            use_fused_sampler = False
         if greedy_sampler_fastpath() and can_use_greedy_sampler_fastpath(
             self.sampling_states.temperature.np,
             idx_mapping_np,
@@ -243,8 +251,8 @@ def apply_greedy_sampler_patch(
             pos,
             top_k,
             top_p,
-            has_topp_only_rows,
-            use_fused_sampler,
+            *rest,
+            **kwargs,
         )
 
     def _ascend_rejection_verify(

@@ -282,7 +282,7 @@ class TestGreedySamplerAndRejectionFastpath(unittest.TestCase):
                 calls.append("apply_params")
                 return logits
 
-            def _sample_random(self, processed_logits, *args):
+            def _sample_random(self, processed_logits, *args, **kwargs):
                 calls.append("orig_sample")
                 return "orig_toks", processed_logits
 
@@ -315,18 +315,27 @@ class TestGreedySamplerAndRejectionFastpath(unittest.TestCase):
         r = _FakeRej(s)
         idx = _MiniArray([0, 1])
 
-        # Default OFF -> original paths only
+        # Default OFF -> original paths only (both 7-arg upstream and 8-arg signatures)
         with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(s._sample_random("L", None, idx, None, None, None, False), ("orig_toks", "L"))
             self.assertEqual(s._sample_random("L", None, idx, None, None, None, False, False), ("orig_toks", "L"))
             self.assertEqual(r._verify("L", None, "D", None, "C", None, idx, None, None, None), ("L", "orig_s", "orig_n"))
-        self.assertEqual(calls, ["orig_sample", "orig_verify"])
+        self.assertEqual(calls, ["orig_sample", "orig_sample", "orig_verify"])
 
-        # Opt-in ON -> fastpaths + trace_replay_state
+        # Opt-in ON -> fastpaths + trace_replay_state (7-arg, 8-arg, and fused=True fallback)
         calls.clear()
         with patch.dict(os.environ, {"VLLM_ASCEND_GREEDY_SAMPLER_FASTPATH": "1"}, clear=True):
+            self.assertEqual(s._sample_random("L", None, idx, None, None, None, False), ("fast_toks", "L"))
             self.assertEqual(s._sample_random("L", None, idx, None, None, None, False, False), ("fast_toks", "L"))
+            self.assertEqual(s._sample_random("L", None, idx, None, None, None, True), ("orig_toks", "L"))
+            self.assertEqual(
+                s._sample_random("L", None, idx, None, None, None, use_fused_sampler=True), ("orig_toks", "L")
+            )
             self.assertEqual(r._verify("L", None, "D", None, "C", None, idx, None, None, None), ("L", "fast_s", "fast_n"))
-        self.assertEqual(calls, ["fast_argmax", "apply_params", "fast_verify", "trace_replay"])
+        self.assertEqual(
+            calls,
+            ["fast_argmax", "fast_argmax", "orig_sample", "orig_sample", "apply_params", "fast_verify", "trace_replay"],
+        )
 
 
 class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
