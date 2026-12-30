@@ -204,6 +204,26 @@ class UnionStagingRingBuffer:
             self._slots[slot_idx] = buf
         return buf[:words]
 
+    def prepare_async_copy(self, device: torch.device) -> bool:
+        """Acquire the per-slot NPU event before enqueueing an async H2D copy.
+
+        Returns True when a non-blocking H2D copy is safe (either stream capture
+        is active or a per-slot completion event is ready), and False when event
+        creation fails outside capture so callers fall back to a blocking copy.
+        """
+        slot_idx = self._last_slot
+        if slot_idx is None or device.type != "npu":
+            return False
+        if self._is_stream_capturing(device):
+            return True
+        event = self._events[slot_idx]
+        if event is None:
+            event = self._create_event(device)
+            if event is None:
+                return False
+            self._events[slot_idx] = event
+        return True
+
     def record(self, device: torch.device) -> None:
         """Record completion of the async H2D copy for the most recently acquired slot."""
         slot_idx = self._last_slot
@@ -216,10 +236,15 @@ class UnionStagingRingBuffer:
                 return
             self._events[slot_idx] = event
         stream = self._current_stream(device)
-        if stream is not None:
-            event.record(stream)
-        else:
-            event.record()
+        try:
+            if stream is not None:
+                event.record(stream)
+            else:
+                event.record()
+        except Exception:
+            if stream is not None and hasattr(stream, "synchronize"):
+                stream.synchronize()
+            raise
         self._pending[slot_idx] = True
 
 
@@ -281,13 +306,15 @@ def prepare_qsa_union_batches(
         use_pinned = use_pinned_h2d and seq_lens.device.type == "npu"
         if use_pinned and ring is not None:
             staging = ring.acquire(count_offset + num_rows, seq_lens.device)
+            use_non_blocking = ring.prepare_async_copy(seq_lens.device)
         else:
             staging = torch.empty(count_offset + num_rows, dtype=torch.int32, device="cpu")
+            use_non_blocking = False
         staging[:boundary_words].view(torch.int64).copy_(cu_q_cpu)
         staging[boundary_words:count_offset].zero_()
         staging[count_offset:].fill_(candidate_slots)
-        packed = staging.to(device=seq_lens.device, non_blocking=use_pinned)
-        if use_pinned and ring is not None:
+        packed = staging.to(device=seq_lens.device, non_blocking=use_non_blocking)
+        if use_pinned and ring is not None and use_non_blocking:
             ring.record(seq_lens.device)
         cu_q = packed[:boundary_words].view(torch.int64)
         sparse_counts = packed[count_offset:].view(1, num_rows)

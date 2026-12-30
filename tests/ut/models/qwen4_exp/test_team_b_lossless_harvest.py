@@ -467,6 +467,27 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         seq_cpu = _FakeTensor([100, 200, 300], device="cpu")
         bt = _FakeTensor([1, 2, 3], device="npu")
 
+        capturing = {"flag": False}
+        events_created: list[object] = []
+
+        class _FakeEvent:
+            def __init__(self) -> None:
+                self.records: list[object] = []
+                self.syncs = 0
+                events_created.append(self)
+
+            def record(self, stream=None) -> None:
+                self.records.append(stream)
+
+            def synchronize(self) -> None:
+                self.syncs += 1
+
+        _FakeTorch.npu = SimpleNamespace(
+            Event=_FakeEvent,
+            current_stream=lambda: "stream0",
+            is_current_stream_capturing=lambda: capturing["flag"],
+        )
+
         # Stock default: D2H occurs, non-pinned blocking H2D, ring stays untouched
         out_stock = prep_fn(plan, seq_npu, bt, candidate_slots=64)
         self.assertEqual(len(d2h_calls), 1)
@@ -522,30 +543,13 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         self.assertEqual(len(ring._events), 6)
 
         # Per-slot NPU Event sync on wrap + skip during stream capture
-        capturing = {"flag": False}
-        events_created: list[object] = []
-
-        class _FakeEvent:
-            def __init__(self) -> None:
-                self.records: list[object] = []
-                self.syncs = 0
-                events_created.append(self)
-
-            def record(self, stream=None) -> None:
-                self.records.append(stream)
-
-            def synchronize(self) -> None:
-                self.syncs += 1
-
-        _FakeTorch.npu = SimpleNamespace(
-            Event=_FakeEvent,
-            current_stream=lambda: "stream0",
-            is_current_stream_capturing=lambda: capturing["flag"],
-        )
+        events_created.clear()
         ev_ring = ring_cls(num_slots=2, min_elems=16)
-        ev_ring.acquire(16, npu_dev)
+        self.assertTrue(ev_ring.acquire(16, npu_dev) is not None)
+        self.assertTrue(ev_ring.prepare_async_copy(npu_dev))
         ev_ring.record(npu_dev)
         ev_ring.acquire(16, npu_dev)
+        self.assertTrue(ev_ring.prepare_async_copy(npu_dev))
         ev_ring.record(npu_dev)
         self.assertEqual(len(events_created), 2)
         self.assertEqual(events_created[0].records, ["stream0"])
@@ -553,14 +557,43 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
 
         ev_ring.acquire(16, npu_dev)
         self.assertEqual(events_created[0].syncs, 1)
+        self.assertTrue(ev_ring.prepare_async_copy(npu_dev))
         ev_ring.record(npu_dev)
         self.assertEqual(len(events_created[0].records), 2)
 
         capturing["flag"] = True
         ev_ring.acquire(16, npu_dev)
+        self.assertTrue(ev_ring.prepare_async_copy(npu_dev))
         ev_ring.record(npu_dev)
         self.assertEqual(events_created[1].syncs, 0)
         self.assertEqual(len(events_created[1].records), 1)
+
+        # Event creation failure outside capture must fall back to blocking H2D copy
+        capturing["flag"] = False
+
+        def _broken_event():
+            raise RuntimeError("NPU event allocation failed")
+
+        _FakeTorch.npu = SimpleNamespace(
+            Event=_broken_event,
+            current_stream=lambda: "stream0",
+            is_current_stream_capturing=lambda: False,
+        )
+        pinned_calls.clear()
+        broken_ring = ring_cls(num_slots=2, min_elems=16)
+        for _ in range(3):
+            prep_fn(
+                plan,
+                seq_npu,
+                bt,
+                candidate_slots=64,
+                seq_lens_cpu=seq_cpu,
+                use_pinned_h2d=True,
+                staging_ring=broken_ring,
+            )
+        self.assertEqual(pinned_calls, [(True, False)] * 3)
+        self.assertEqual(broken_ring._pending, [False, False])
+        self.assertEqual(broken_ring._events, [None, None])
 
     def test_qsa_and_worker_and_input_adapter_wire_opt_in_guards(self) -> None:
         qsa_src = QSA_PATH.read_text(encoding="utf-8")
