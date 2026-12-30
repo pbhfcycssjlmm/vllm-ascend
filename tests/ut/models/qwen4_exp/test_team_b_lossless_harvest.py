@@ -431,20 +431,22 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
             "_UNION_STAGING_RING_SIZE",
             "_UNION_STAGING_MIN_ELEMS",
             "_UNION_STAGING_RING",
-            "_UNION_STAGING_IDX",
         }
-        wanted_funcs = {"_get_union_staging", "prepare_qsa_union_batches"}
+        wanted_classes = {"UnionStagingRingBuffer"}
+        wanted_funcs = {"prepare_qsa_union_batches"}
         nodes = [
             n
             for n in tree.body
             if (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in n.targets))
             or (isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id in wanted_assigns)
+            or (isinstance(n, ast.ClassDef) and n.name in wanted_classes)
             or (isinstance(n, ast.FunctionDef) and n.name in wanted_funcs)
         ]
         sub_mod = ast.Module(body=nodes, type_ignores=[])
         ast.fix_missing_locations(sub_mod)
 
         ns: dict[str, object] = {
+            "Any": object,
             "torch": _FakeTorch,
             "QSARequestPlan": SimpleNamespace,
             "QSAUnionPreparedBatch": lambda **kw: SimpleNamespace(**kw),
@@ -453,7 +455,8 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         }
         exec(compile(sub_mod, str(ATTENTION_DISPATCH_PATH), "exec"), ns)
         prep_fn = ns["prepare_qsa_union_batches"]
-        get_staging = ns["_get_union_staging"]
+        ring_cls = ns["UnionStagingRingBuffer"]
+        default_ring = ns["_UNION_STAGING_RING"]
 
         plan = SimpleNamespace(
             union_batches=(
@@ -482,10 +485,82 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         self.assertEqual(out_opt.prepared_union_batches[0].seq_lens_cpu.tolist(), [100, 300])
 
         # Oversized request grows its ring slot cleanly
-        big = get_staging(40000, True)
+        big = default_ring.acquire(40000, SimpleNamespace(type="npu"))
         self.assertEqual(big.numel(), 40000)
         self.assertTrue(big.pin_memory)
         self.assertEqual(pinned_allocs[-1], 40000)
+
+        # >4 union batches in a single step expand capacity without intra-step wrap or cursor reset
+        ring = ring_cls(num_slots=4, min_elems=16)
+        npu_dev = SimpleNamespace(type="npu")
+        ring.ensure_capacity(2)
+        s1 = [ring.acquire(16, npu_dev) for _ in range(2)]
+        self.assertEqual(ring._cursor, 2)
+        ring.ensure_capacity(2)
+        s2 = [ring.acquire(16, npu_dev) for _ in range(2)]
+        self.assertEqual(ring._cursor, 0)
+        self.assertTrue({id(t) for t in s1}.isdisjoint({id(t) for t in s2}))
+
+        many_plan = SimpleNamespace(
+            union_batches=tuple(
+                SimpleNamespace(request_indices=(0,), query_starts=(0, 2), query_start=0, query_end=2)
+                for _ in range(6)
+            )
+        )
+        out_many = prep_fn(
+            many_plan,
+            seq_npu,
+            bt,
+            candidate_slots=64,
+            seq_lens_cpu=seq_cpu,
+            use_pinned_h2d=True,
+            staging_ring=ring,
+        )
+        self.assertEqual(len(out_many.prepared_union_batches), 6)
+        self.assertEqual(ring._num_slots, 6)
+        self.assertEqual(len(ring._slots), 6)
+        self.assertEqual(len(ring._events), 6)
+
+        # Per-slot NPU Event sync on wrap + skip during stream capture
+        capturing = {"flag": False}
+        events_created: list[object] = []
+
+        class _FakeEvent:
+            def __init__(self) -> None:
+                self.records: list[object] = []
+                self.syncs = 0
+                events_created.append(self)
+
+            def record(self, stream=None) -> None:
+                self.records.append(stream)
+
+            def synchronize(self) -> None:
+                self.syncs += 1
+
+        _FakeTorch.npu = SimpleNamespace(
+            Event=_FakeEvent,
+            current_stream=lambda: "stream0",
+            is_current_stream_capturing=lambda: capturing["flag"],
+        )
+        ev_ring = ring_cls(num_slots=2, min_elems=16)
+        ev_ring.acquire(16, npu_dev)
+        ev_ring.record(npu_dev)
+        ev_ring.acquire(16, npu_dev)
+        ev_ring.record(npu_dev)
+        self.assertEqual(len(events_created), 2)
+        self.assertEqual(events_created[0].records, ["stream0"])
+        self.assertEqual(events_created[0].syncs, 0)
+
+        ev_ring.acquire(16, npu_dev)
+        self.assertEqual(events_created[0].syncs, 1)
+        ev_ring.record(npu_dev)
+        self.assertEqual(len(events_created[0].records), 2)
+
+        capturing["flag"] = True
+        ev_ring.acquire(16, npu_dev)
+        ev_ring.record(npu_dev)
+        self.assertEqual(events_created[1].syncs, 0)
+        self.assertEqual(len(events_created[1].records), 1)
 
     def test_qsa_and_worker_and_input_adapter_wire_opt_in_guards(self) -> None:
         qsa_src = QSA_PATH.read_text(encoding="utf-8")
