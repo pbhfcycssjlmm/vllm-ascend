@@ -59,6 +59,10 @@ EXPERT_TOKEN_NUMS_TYPE_COUNT = 1
 _MIN_MXFP4_ROUTING_ELEMENTS = 4 * 1024 * 1024
 
 
+def _maybe_cast_dtype(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    return tensor if tensor.dtype == dtype else tensor.to(dtype)
+
+
 def _get_expert_token_nums_type(token_dispatch_input: MoETokenDispatchInput) -> int:
     # grouped_matmul_swiglu_quant_v2 consumes per-expert counts; existing
     # MC2 grouped-matmul paths consume prefix sums.
@@ -232,7 +236,7 @@ class TokenDispatcherWithMC2(MoETokenDispatcher[MoEMC2CombineMetadata]):
         if self.need_expert_scale:
             stage1_kwargs.update(
                 {
-                    "expert_scales": topk_weights.to(torch.float32),
+                    "expert_scales": _maybe_cast_dtype(topk_weights, torch.float32),
                 }
             )
 
@@ -318,7 +322,7 @@ class TokenDispatcherWithMC2(MoETokenDispatcher[MoEMC2CombineMetadata]):
         kwargs_mc2 = {
             "expand_x": hidden_states,
             "expert_ids": topk_ids,
-            "expert_scales": topk_weights.to(torch.float32),
+            "expert_scales": _maybe_cast_dtype(topk_weights, torch.float32),
             "expert_shard_type": 0,
             "shared_expert_rank_num": 0,
             "moe_expert_num": self.moe_expert_num,
@@ -409,7 +413,7 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
             assert topk_weights.dim() == 2, "`topk_weights` should be in shape (num_tokens, topk)"
             _, topk = topk_weights.shape
             assert topk == 1, "Only support topk=1 when `apply_router_weight_on_input` is True"
-            hidden_states = hidden_states * topk_weights.to(hidden_states.dtype)
+            hidden_states = hidden_states * _maybe_cast_dtype(topk_weights, hidden_states.dtype)
         if (
             with_quant
             and dynamic_scale is None
@@ -459,7 +463,7 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
             quant_mode=quant_mode,
             act_quant_type=act_quant_type,
         )
-        expert_tokens = expert_tokens.to(torch.int64)
+        expert_tokens = _maybe_cast_dtype(expert_tokens, torch.int64)
         group_list_type = 1  # `count` mode
 
         return MoETokenDispatchOutput(
@@ -478,7 +482,7 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
         final_hidden_states = DeviceOperator.npu_moe_token_unpermute(
             permuted_tokens=hidden_states,
             sorted_indices=combine_metadata.expanded_row_idx,
-            probs=combine_metadata.topk_weights.to(hidden_states.dtype),
+            probs=_maybe_cast_dtype(combine_metadata.topk_weights, hidden_states.dtype),
         )
         if len(combine_metadata.restore_shape) == 3:
             final_hidden_states = final_hidden_states.view(combine_metadata.restore_shape)
@@ -808,8 +812,8 @@ class TokenDispatcherWithAll2AllV(MoETokenDispatcher[MoEAllToAllCombineMetadata]
         # Unpermutation 1: AlltoAll output to output
         output = torch_npu.npu_moe_token_unpermute(
             permuted_tokens=permutated_local_input_tokens,
-            sorted_indices=combine_metadata.reversed_local_input_permutation_mapping.to(torch.int32),
-            probs=combine_metadata.topk_weights.to(permutated_local_input_tokens.dtype),
+            sorted_indices=_maybe_cast_dtype(combine_metadata.reversed_local_input_permutation_mapping, torch.int32),
+            probs=_maybe_cast_dtype(combine_metadata.topk_weights, permutated_local_input_tokens.dtype),
             restore_shape=combine_metadata.hidden_shape_before_permute,
         )
         output = output.view(combine_metadata.hidden_shape)

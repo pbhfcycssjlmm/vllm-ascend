@@ -786,6 +786,43 @@ def test_allgather_bf16_lora_skips_quant_backend_validation():
     assert output.dynamic_scale is None
 
 
+def test_allgather_token_combine_skips_redundant_probs_cast():
+    from vllm_ascend.ops.fused_moe.dataclass.token_dispatcher import MoEAllGatherCombineMetadata
+
+    dispatcher = TokenDispatcherWithAllGather(top_k=2, num_experts=4)
+    hidden_states = torch.randn(4, 8, dtype=torch.bfloat16)
+    expanded_row_idx = torch.tensor([0, 1, 2, 3], dtype=torch.int32)
+    same_dtype_weights = torch.tensor([[0.6, 0.4], [0.7, 0.3]], dtype=torch.bfloat16)
+    fp32_weights = same_dtype_weights.to(torch.float32)
+
+    with patch(
+        "vllm_ascend.ops.fused_moe.token_dispatcher.DeviceOperator.npu_moe_token_unpermute",
+        return_value=torch.randn(2, 8, dtype=torch.bfloat16),
+    ) as mock_unpermute:
+        dispatcher.token_combine(
+            hidden_states=hidden_states,
+            combine_metadata=MoEAllGatherCombineMetadata(
+                topk_weights=same_dtype_weights,
+                expanded_row_idx=expanded_row_idx,
+                restore_shape=(2, 8),
+            ),
+        )
+        assert mock_unpermute.call_args.kwargs["probs"] is same_dtype_weights
+
+        dispatcher.token_combine(
+            hidden_states=hidden_states,
+            combine_metadata=MoEAllGatherCombineMetadata(
+                topk_weights=fp32_weights,
+                expanded_row_idx=expanded_row_idx,
+                restore_shape=(2, 8),
+            ),
+        )
+        casted_probs = mock_unpermute.call_args.kwargs["probs"]
+        assert casted_probs is not fp32_weights
+        assert casted_probs.dtype == torch.bfloat16
+        torch.testing.assert_close(casted_probs, same_dtype_weights)
+
+
 class TestTokenDispatcherWithAll2AllV(TestBase):
     def setUp(self):
         # Patch properties

@@ -287,3 +287,47 @@ def test_pcp_draft_override_is_scoped_to_model_tag(monkeypatch, tag):
     with set_model_tag(tag):
         assert not attention_utils.is_pcp_enabled(config)
     assert attention_utils.is_pcp_enabled()
+
+
+@pytest.mark.parametrize(
+    ("qsl", "max_qlen", "decode_threshold", "require_uniform", "treat_short", "is_prefilling", "expected"),
+    [
+        ([0, 3, 6, 9], 3, 3, True, True, None, (3, 0, 9, 0)),
+        ([0, 3, 6, 6], 3, 3, True, True, None, (3, 0, 6, 0)),
+        ([0, 5, 9], 5, 3, True, True, None, (0, 2, 0, 9)),
+        ([0, 3, 6, 14], 8, 3, True, True, None, (2, 1, 6, 8)),
+        ([0, 1, 3, 7], 4, 3, True, True, None, (1, 2, 1, 6)),
+        ([0, 1, 3, 7], 4, 3, False, True, None, (2, 1, 3, 4)),
+        ([0, 1, 2, 3], 1, 1, False, False, [False, True], (1, 2, 1, 2)),
+        ([0, 1, 2, 3], 1, 1, False, False, [False, False, False], (3, 0, 3, 0)),
+    ],
+)
+def test_split_decodes_and_prefills_cpu_fastpath(
+    monkeypatch,
+    qsl,
+    max_qlen,
+    decode_threshold,
+    require_uniform,
+    treat_short,
+    is_prefilling,
+    expected,
+):
+    monkeypatch.setattr(attention_utils, "is_pd_decode_recompute_scheduler_enabled", lambda: False)
+    qsl_t = torch.tensor(qsl, dtype=torch.int32)
+    num_reqs = len(qsl) - 1
+    meta = SimpleNamespace(
+        max_query_len=max_qlen,
+        num_reqs=num_reqs,
+        num_actual_tokens=int(qsl[-1]),
+        query_start_loc_cpu=qsl_t,
+        is_prefilling=(None if is_prefilling is None else torch.tensor(is_prefilling, dtype=torch.bool)),
+    )
+    assert (
+        attention_utils.split_decodes_and_prefills(
+            meta,
+            decode_threshold=decode_threshold,
+            require_uniform=require_uniform,
+            treat_short_extends_as_decodes=treat_short,
+        )
+        == expected
+    )

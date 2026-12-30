@@ -662,6 +662,51 @@ def split_decodes_and_prefills(
     ):
         return num_reqs, 0, num_tokens, 0
 
+    if (
+        isinstance(query_start_loc, torch.Tensor)
+        and query_start_loc.device.type == "cpu"
+        and (
+            treat_short_extends_as_decodes
+            or (
+                isinstance(common_attn_metadata.is_prefilling, torch.Tensor)
+                and common_attn_metadata.is_prefilling.device.type == "cpu"
+            )
+        )
+    ):
+        qsl_np = query_start_loc.numpy()
+        query_lens_np = qsl_np[1:] - qsl_np[:-1]
+        first_qlen = int(query_lens_np[0])
+        if first_qlen > decode_threshold:
+            return 0, num_reqs, 0, num_tokens
+
+        if require_uniform:
+            if bool(np.all((query_lens_np == first_qlen) | (query_lens_np == 0))):
+                return num_reqs, 0, num_tokens, 0
+            is_prefill_np = query_lens_np != first_qlen
+        else:
+            is_prefill_np = query_lens_np > decode_threshold
+
+        if not treat_short_extends_as_decodes:
+            assert common_attn_metadata.is_prefilling is not None
+            raw_pref_np = common_attn_metadata.is_prefilling.numpy().astype(bool, copy=False)
+            n_q = query_lens_np.shape[0]
+            if raw_pref_np.shape[0] >= n_q:
+                is_prefill_np = is_prefill_np | raw_pref_np[:n_q]
+            else:
+                padded = np.zeros(n_q, dtype=bool)
+                padded[: raw_pref_np.shape[0]] = raw_pref_np
+                is_prefill_np = is_prefill_np | padded
+
+        if not bool(np.any(is_prefill_np)):
+            return num_reqs, 0, num_tokens, 0
+
+        first_prefill = int(np.argmax(is_prefill_np))
+        num_decodes = first_prefill
+        num_prefills = num_reqs - num_decodes
+        num_decode_tokens = int(qsl_np[first_prefill])
+        num_prefill_tokens = num_tokens - num_decode_tokens
+        return (num_decodes, num_prefills, num_decode_tokens, num_prefill_tokens)
+
     query_lens = query_start_loc[1:] - query_start_loc[:-1]
     if query_lens[0].item() > decode_threshold:
         return 0, num_reqs, 0, num_tokens
