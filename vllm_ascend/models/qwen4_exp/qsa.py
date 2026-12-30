@@ -59,6 +59,7 @@ from vllm.v1.kv_cache_layout import KVCacheLayout
 
 from vllm_ascend.attention.context_parallel.sfa_dcp_utils import get_sfa_pcp_global_metadata
 from vllm_ascend.attention.mxfp_v_scale import QSAMXFPVScale, fill_mxfp_v_scale_cache
+from vllm_ascend.models.qwen4_exp.opt_config import qsa_union_zero_d2h
 from vllm_ascend.attention.utils import (
     has_requests_to_run_as_prefill,
     maybe_save_kv_layer_to_connector,
@@ -1652,11 +1653,14 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
             prepared_metadata_ids.add(id(main_metadata))
             return
 
+        use_zero_d2h = qsa_union_zero_d2h()
         main_metadata.qsa_request_plan = prepare_qsa_union_batches(
             request_plan,
             compressed_metadata.seq_lens,
             main_metadata.block_table,
             candidate_slots=_compact_qsa_width(layer) - 3,
+            seq_lens_cpu=getattr(main_metadata, "qsa_seq_lens_cpu", None) if use_zero_d2h else None,
+            use_pinned_h2d=use_zero_d2h,
         )
         self._prepare_request_layout(layer, main_metadata, attn_metadata)
         prepared_metadata_ids.add(id(main_metadata))
@@ -1763,6 +1767,8 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
                 common_attn_metadata.num_actual_tokens,
                 phases,
             )
+            if pcp_context is None and qsa_union_zero_d2h():
+                metadata.qsa_seq_lens_cpu = common_attn_metadata.seq_lens_cpu_upper_bound
             if not quantized:
                 return metadata
             # For dense prefill, materialize a bounded superset of the selected

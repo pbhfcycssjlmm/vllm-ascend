@@ -14,6 +14,7 @@ from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed.parallel_state import get_node_count
 
 from vllm_ascend.ascend_config import AscendCompilationConfig
+from vllm_ascend.models.qwen4_exp.opt_config import static_kernel_freeze
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,57 @@ STATIC_KERNEL_BLACKLIST = (
     "QuantLightningIndexer",  # glm5.2 950
     "PoolKeyIndexer",  # glm5.3-flash
 )
+
+# Opt-in variable-length op blacklist (VLLM_ASCEND_STATIC_KERNEL_FREEZE=1).
+QWEN4_STATIC_KERNEL_VARLEN_BLACKLIST = (
+    "ChunkGatedDeltaRule",  # variable cu_seqlens static kernel OOB
+    "ChunkFwdH",  # variable cu_seqlens chunk GDN prefill
+    "ChunkFwdO",  # variable cu_seqlens chunk GDN prefill
+    "UnionSparseGen",  # variable cu_seqlens union prefill
+)
+
+
+def get_static_kernel_blacklist() -> list[str]:
+    """Return active static kernel blacklist (extends with varlen ops only when opt-in)."""
+    ops = list(STATIC_KERNEL_BLACKLIST)
+    if static_kernel_freeze():
+        ops.extend(QWEN4_STATIC_KERNEL_VARLEN_BLACKLIST)
+    return ops
+
+
+def register_static_kernel_blacklist() -> bool:
+    """Register active static kernel blacklist before any static kernel compile."""
+    try:
+        from npugraph_ex._acl_concrete_graph.static_kernel import _set_static_kernel_blacklist
+
+        _set_static_kernel_blacklist(get_static_kernel_blacklist())
+        return True
+    except Exception:
+        return False
+
+
+def _noop_run_eagerly_compile(self, *args, **kwargs) -> None:
+    return None
+
+
+def freeze_runtime_static_kernel_compilation() -> bool:
+    """Prevent eager prefill/mixed steps from triggering live static kernel compiles post-capture."""
+    patched = False
+    for mod_name in (
+        "npugraph_ex._acl_concrete_graph.acl_graph",
+        "torch_npu.dynamo.npugraph_ex._acl_concrete_graph.acl_graph",
+    ):
+        try:
+            mod = __import__(mod_name, fromlist=["AclGraph"])
+            acl_graph_cls = getattr(mod, "AclGraph", None)
+            if acl_graph_cls is not None and hasattr(acl_graph_cls, "run_eagerly_compile"):
+                acl_graph_cls.run_eagerly_compile = _noop_run_eagerly_compile
+                patched = True
+        except Exception:
+            continue
+    if patched:
+        logger.info("Frozen runtime eager static kernel compilation post-capture.")
+    return patched
 
 
 def initialize_static_kernel_runtime(vllm_config: VllmConfig, *, capture: bool = False) -> None:
@@ -64,7 +116,7 @@ def initialize_static_kernel_runtime(vllm_config: VllmConfig, *, capture: bool =
 
     from npugraph_ex._acl_concrete_graph.static_kernel import _set_static_kernel_blacklist
 
-    _set_static_kernel_blacklist(list(STATIC_KERNEL_BLACKLIST))
+    _set_static_kernel_blacklist(get_static_kernel_blacklist())
 
 
 def prepare_static_kernels(forward_fn: Callable[[CUDAGraphMode], None], config: AscendCompilationConfig) -> None:

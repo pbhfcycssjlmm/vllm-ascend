@@ -113,6 +113,18 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT": lambda: (
         os.getenv("VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT", "0").strip().lower() in ("1", "true", "yes", "on")
     ),
+    "VLLM_ASCEND_STATIC_KERNEL_FREEZE": lambda: (
+        os.getenv("VLLM_ASCEND_STATIC_KERNEL_FREEZE", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
+    "VLLM_ASCEND_QSA_UNION_ZERO_D2H": lambda: (
+        os.getenv("VLLM_ASCEND_QSA_UNION_ZERO_D2H", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
+    "VLLM_ASCEND_GREEDY_SAMPLER_FASTPATH": lambda: (
+        os.getenv("VLLM_ASCEND_GREEDY_SAMPLER_FASTPATH", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
+    "VLLM_ASCEND_QSA_PRESPLIT_MROPE": lambda: (
+        os.getenv("VLLM_ASCEND_QSA_PRESPLIT_MROPE", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
     "VLLM_ASCEND_QSA_META_TRITON": lambda: os.getenv("VLLM_ASCEND_QSA_META_TRITON", "0") == "1",
     "VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE": lambda: os.getenv("VLLM_ASCEND_MTP_BUF_OUTSIDE_COMPILE", "0") == "1",
     "VLLM_ASCEND_MTP_W8A8_LM_HEAD": lambda: os.getenv("VLLM_ASCEND_MTP_W8A8_LM_HEAD", "0") == "1",

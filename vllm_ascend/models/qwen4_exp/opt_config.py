@@ -86,6 +86,59 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
             "Transpose/Cast kernels."
         ),
     ),
+    "static_kernel_freeze": OptFeatureSpec(
+        key="static_kernel_freeze",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_STATIC_KERNEL_FREEZE",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description=(
+            "Extend StaticKernel variable-length op blacklist (GDN/UnionSparseGen) "
+            "and freeze AclGraph.run_eagerly_compile post-capture to prevent runtime "
+            "static kernel recompilation stalls."
+        ),
+    ),
+    "qsa_union_zero_d2h": OptFeatureSpec(
+        key="qsa_union_zero_d2h",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_QSA_UNION_ZERO_D2H",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description=(
+            "Avoid synchronous D2H seq_lens copy in QSA Union prefill by reading "
+            "CPU seq_lens_cpu_upper_bound and using pinned non-blocking H2D staging."
+        ),
+    ),
+    "greedy_sampler_fastpath": OptFeatureSpec(
+        key="greedy_sampler_fastpath",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_GREEDY_SAMPLER_FASTPATH",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description=(
+            "Bit-exact zero-D2H-sync greedy argmax fastpath for MRV2 Sampler and "
+            "single-launch Triton greedy RejectionSampler verification."
+        ),
+    ),
+    "qsa_presplit_mrope": OptFeatureSpec(
+        key="qsa_presplit_mrope",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_QSA_PRESPLIT_MROPE",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=True,
+        description=(
+            "Pre-split contiguous cos/sin MRoPE buffers once per step in "
+            "Qwen4ExpPreparedInputAdapter to eliminate per-layer chunk+contiguous."
+        ),
+    ),
     "qsa_metadata_triton": OptFeatureSpec(
         key="qsa_metadata_triton",
         domain="kernels",
@@ -355,6 +408,22 @@ def moe_shared_routed_quant_reuse(env: Mapping[str, str] | None = None) -> bool:
 
 def ple_prepack_conv_weight(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("ple_prepack_conv_weight", env=env))
+
+
+def static_kernel_freeze(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("static_kernel_freeze", env=env))
+
+
+def qsa_union_zero_d2h(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("qsa_union_zero_d2h", env=env))
+
+
+def greedy_sampler_fastpath(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("greedy_sampler_fastpath", env=env))
+
+
+def qsa_presplit_mrope(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("qsa_presplit_mrope", env=env))
 
 
 def qsa_metadata_triton(env: Mapping[str, str] | None = None) -> bool:

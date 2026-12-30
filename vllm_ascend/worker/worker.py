@@ -85,7 +85,13 @@ import vllm_ascend.envs as envs_ascend
 from vllm_ascend.ascend_config import KVPPConfig, get_ascend_config, init_ascend_config
 from vllm_ascend.attention.mxfp_v_scale import refresh_mxfp_v_scales, restore_mxfp_v_scales
 from vllm_ascend.batch_invariant import init_batch_invariance
-from vllm_ascend.compilation.static_kernel import initialize_static_kernel_runtime, release_static_kernels
+from vllm_ascend.compilation.static_kernel import (
+    freeze_runtime_static_kernel_compilation,
+    initialize_static_kernel_runtime,
+    register_static_kernel_blacklist,
+    release_static_kernels,
+)
+from vllm_ascend.models.qwen4_exp.opt_config import static_kernel_freeze
 from vllm_ascend.core import kv_cache_dtype_handlers  # noqa: F401
 from vllm_ascend.core.kv_cache_compat import (
     KVCacheGroupSpec,
@@ -331,6 +337,8 @@ class NPUWorker(GPUWorker):
 
         ascend_compilation_config = get_ascend_config().ascend_compilation_config
         if ascend_compilation_config.enable_npugraph_ex and ascend_compilation_config.enable_static_kernel:
+            if static_kernel_freeze():
+                register_static_kernel_blacklist()
             # Prevent duplicate triggers, execute the exit logic only once
             shutdown_request = False
 
@@ -1325,6 +1333,13 @@ class NPUWorker(GPUWorker):
         npugraph_memory_bytes = 0
         if not self.model_config.enforce_eager:
             npugraph_memory_bytes = self.model_runner.capture_model()
+        ascend_comp_cfg = get_ascend_config().ascend_compilation_config
+        if (
+            ascend_comp_cfg.enable_npugraph_ex
+            and ascend_comp_cfg.enable_static_kernel
+            and static_kernel_freeze()
+        ):
+            freeze_runtime_static_kernel_compilation()
 
         # Suggest an optimal --kv-cache-memory value for future runs.
         # Only emitted when we ran full profiling (kv_cache_memory_bytes was not

@@ -127,29 +127,41 @@ def prepare_qsa_union_batches(
     block_table: torch.Tensor,
     *,
     candidate_slots: int,
+    seq_lens_cpu: torch.Tensor | None = None,
+    use_pinned_h2d: bool = False,
 ) -> QSARequestPlan:
     """Materialize request-invariant Union metadata once per model step."""
     prepared: list[QSAUnionPreparedBatch] = []
+    use_cpu_lengths = seq_lens_cpu is not None and seq_lens_cpu.device.type == "cpu"
     for batch in request_plan.union_batches:
         cu_q_cpu = torch.tensor(batch.query_starts, dtype=torch.int64, device="cpu")
         request_indices = batch.request_indices
         first = request_indices[0]
-        if request_indices == tuple(range(first, first + len(request_indices))):
+        is_contiguous = request_indices == tuple(range(first, first + len(request_indices)))
+        if is_contiguous:
             selected_lengths = seq_lens[first : first + len(request_indices)]
             selected_table = block_table[first : first + len(request_indices)]
         else:
             selected = _union_metadata_tensor(request_indices, dtype=torch.int64, device=seq_lens.device)
             selected_lengths = seq_lens.index_select(0, selected)
             selected_table = block_table.index_select(0, selected)
-        seq_lens_cpu = selected_lengths.to(device="cpu", dtype=torch.int32)
+        if use_cpu_lengths and seq_lens_cpu is not None and max(request_indices) < seq_lens_cpu.shape[0]:
+            if is_contiguous:
+                batch_seq_lens_cpu = (
+                    seq_lens_cpu[first : first + len(request_indices)].to(dtype=torch.int32).contiguous()
+                )
+            else:
+                batch_seq_lens_cpu = seq_lens_cpu[list(request_indices)].to(dtype=torch.int32).contiguous()
+        else:
+            batch_seq_lens_cpu = selected_lengths.to(device="cpu", dtype=torch.int32)
         widths = cu_q_cpu.diff()
         if len(request_indices) == 1:
             max_query_length = batch.query_end - batch.query_start
             fixed_q_length = max_query_length
-            fixed_kv_length = int(seq_lens_cpu[0])
+            fixed_kv_length = int(batch_seq_lens_cpu[0])
         else:
             q_lengths = widths.tolist()
-            kv_lengths = seq_lens_cpu.tolist()
+            kv_lengths = batch_seq_lens_cpu.tolist()
             max_query_length = max(q_lengths)
             fixed_q_length = q_lengths[0] if len(set(q_lengths)) == 1 else None
             fixed_kv_length = kv_lengths[0] if len(set(kv_lengths)) == 1 else None
@@ -157,11 +169,12 @@ def prepare_qsa_union_batches(
         num_rows = batch.query_end - batch.query_start
         boundary_words = cu_q_cpu.numel() * 2
         count_offset = ((boundary_words + 127) // 128) * 128
-        staging = torch.empty(count_offset + num_rows, dtype=torch.int32, device="cpu")
+        use_pinned = use_pinned_h2d and seq_lens.device.type == "npu"
+        staging = torch.empty(count_offset + num_rows, dtype=torch.int32, device="cpu", pin_memory=use_pinned)
         staging[:boundary_words].view(torch.int64).copy_(cu_q_cpu)
         staging[boundary_words:count_offset].zero_()
         staging[count_offset:].fill_(candidate_slots)
-        packed = staging.to(device=seq_lens.device)
+        packed = staging.to(device=seq_lens.device, non_blocking=use_pinned)
         cu_q = packed[:boundary_words].view(torch.int64)
         sparse_counts = packed[count_offset:].view(1, num_rows)
         prepared.append(
@@ -170,7 +183,7 @@ def prepare_qsa_union_batches(
                 fixed_q_length=fixed_q_length,
                 fixed_kv_length=fixed_kv_length,
                 cu_q_cpu=cu_q_cpu,
-                seq_lens_cpu=seq_lens_cpu,
+                seq_lens_cpu=batch_seq_lens_cpu,
                 cu_q=cu_q,
                 seq_lens=selected_lengths,
                 block_table=selected_table,
