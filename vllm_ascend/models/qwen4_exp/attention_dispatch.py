@@ -121,6 +121,27 @@ def _union_metadata_tensor(
     return torch.tensor(values, dtype=dtype, device=device)
 
 
+_UNION_STAGING_RING_SIZE = 4
+_UNION_STAGING_MIN_ELEMS = 32768
+_UNION_STAGING_RING: list[torch.Tensor | None] = [None] * _UNION_STAGING_RING_SIZE
+_UNION_STAGING_IDX = 0
+
+
+def _get_union_staging(total_elems: int, use_pin: bool) -> torch.Tensor:
+    """Return a CPU int32 staging buffer, reusing a 4-slot pinned ring when enabled."""
+    global _UNION_STAGING_IDX
+    if not use_pin:
+        return torch.empty(total_elems, dtype=torch.int32, device="cpu")
+    slot = _UNION_STAGING_IDX & (_UNION_STAGING_RING_SIZE - 1)
+    _UNION_STAGING_IDX += 1
+    buf = _UNION_STAGING_RING[slot]
+    if buf is None or buf.numel() < total_elems:
+        alloc = max(total_elems, _UNION_STAGING_MIN_ELEMS)
+        buf = torch.empty(alloc, dtype=torch.int32, device="cpu", pin_memory=True)
+        _UNION_STAGING_RING[slot] = buf
+    return buf[:total_elems]
+
+
 def prepare_qsa_union_batches(
     request_plan: QSARequestPlan,
     seq_lens: torch.Tensor,
@@ -170,7 +191,7 @@ def prepare_qsa_union_batches(
         boundary_words = cu_q_cpu.numel() * 2
         count_offset = ((boundary_words + 127) // 128) * 128
         use_pinned = use_pinned_h2d and seq_lens.device.type == "npu"
-        staging = torch.empty(count_offset + num_rows, dtype=torch.int32, device="cpu", pin_memory=use_pinned)
+        staging = _get_union_staging(count_offset + num_rows, use_pinned)
         staging[:boundary_words].view(torch.int64).copy_(cu_q_cpu)
         staging[boundary_words:count_offset].zero_()
         staging[count_offset:].fill_(candidate_slots)

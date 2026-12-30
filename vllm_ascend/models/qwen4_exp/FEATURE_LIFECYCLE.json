@@ -46,6 +46,16 @@
       "sunset_condition": "Remove opt-in gate once upstream pre-packs PLE short-conv weights at load time.",
       "status": "experimental_optin"
     },
+    "ple_aicore_argsort": {
+      "domain": "kernels",
+      "canonical_env": "VLLM_ASCEND_PLE_AICORE_ARGSORT",
+      "legacy_aliases": [],
+      "serving_value": "Casts NPU integer/bool stable argsort keys to float32 inside PleShortConvAttentionMetadataBuilder.build so ArgSort executes on AiCore instead of falling back to AiCPU.",
+      "upstream_pr": "pending_silicon_ab_certification",
+      "upstream_replacement": "AiCore-native integer stable argsort or float32 key cast in AscendPLEMetadataBuilder",
+      "sunset_condition": "Remove opt-in gate once CANN dispatches integer stable argsort natively on AiCore or upstream builds PLE metadata without AiCPU argsort.",
+      "status": "experimental_optin"
+    },
     "static_kernel_freeze": {
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_STATIC_KERNEL_FREEZE",
@@ -60,9 +70,9 @@
       "domain": "kernels",
       "canonical_env": "VLLM_ASCEND_QSA_UNION_ZERO_D2H",
       "legacy_aliases": [],
-      "serving_value": "Eliminates per-step synchronous D2H seq_lens copy in QSA Union prefill by reading CPU seq_lens_cpu_upper_bound and transferring packed cu_q/counts via pinned non-blocking H2D.",
+      "serving_value": "Eliminates per-step synchronous D2H seq_lens copy in QSA Union prefill by reading CPU seq_lens_cpu_upper_bound and transferring packed cu_q/counts via a 4-slot pinned host ring buffer with non-blocking H2D.",
       "upstream_pr": "pending_silicon_ab_certification",
-      "upstream_replacement": "Zero-D2H QSA Union metadata preparation in prepare_qsa_union_batches",
+      "upstream_replacement": "Zero-D2H QSA Union metadata preparation with pinned ring staging in prepare_qsa_union_batches",
       "sunset_condition": "Remove opt-in gate once upstream QSA Union metadata preparation uses CPU sequence bounds and pinned async H2D by default.",
       "status": "experimental_optin"
     },

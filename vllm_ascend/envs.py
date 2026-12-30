@@ -113,6 +113,9 @@ env_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT": lambda: (
         os.getenv("VLLM_ASCEND_PLE_PREPACK_CONV_WEIGHT", "0").strip().lower() in ("1", "true", "yes", "on")
     ),
+    "VLLM_ASCEND_PLE_AICORE_ARGSORT": lambda: (
+        os.getenv("VLLM_ASCEND_PLE_AICORE_ARGSORT", "0").strip().lower() in ("1", "true", "yes", "on")
+    ),
     "VLLM_ASCEND_STATIC_KERNEL_FREEZE": lambda: (
         os.getenv("VLLM_ASCEND_STATIC_KERNEL_FREEZE", "0").strip().lower() in ("1", "true", "yes", "on")
     ),

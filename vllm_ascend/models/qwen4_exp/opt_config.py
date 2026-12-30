@@ -86,6 +86,20 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
             "Transpose/Cast kernels."
         ),
     ),
+    "ple_aicore_argsort": OptFeatureSpec(
+        key="ple_aicore_argsort",
+        domain="kernels",
+        canonical_env="VLLM_ASCEND_PLE_AICORE_ARGSORT",
+        aliases=(),
+        kind="bool",
+        default=False,
+        affects_compile=False,
+        description=(
+            "Cast NPU integer/bool stable argsort keys to float32 inside "
+            "PleShortConvAttentionMetadataBuilder.build so ArgSort dispatches "
+            "on AiCore instead of falling back to AiCPU."
+        ),
+    ),
     "static_kernel_freeze": OptFeatureSpec(
         key="static_kernel_freeze",
         domain="kernels",
@@ -110,7 +124,8 @@ FEATURE_REGISTRY: dict[str, OptFeatureSpec] = {
         affects_compile=False,
         description=(
             "Avoid synchronous D2H seq_lens copy in QSA Union prefill by reading "
-            "CPU seq_lens_cpu_upper_bound and using pinned non-blocking H2D staging."
+            "CPU seq_lens_cpu_upper_bound and staging via a 4-slot pinned host "
+            "ring buffer with non-blocking H2D."
         ),
     ),
     "greedy_sampler_fastpath": OptFeatureSpec(
@@ -408,6 +423,10 @@ def moe_shared_routed_quant_reuse(env: Mapping[str, str] | None = None) -> bool:
 
 def ple_prepack_conv_weight(env: Mapping[str, str] | None = None) -> bool:
     return bool(get_feature_value("ple_prepack_conv_weight", env=env))
+
+
+def ple_aicore_argsort(env: Mapping[str, str] | None = None) -> bool:
+    return bool(get_feature_value("ple_aicore_argsort", env=env))
 
 
 def static_kernel_freeze(env: Mapping[str, str] | None = None) -> bool:

@@ -1768,7 +1768,7 @@ class AscendQSAMetadataBuilder(upstream_qsa.Qwen4ExpQSAMetadataBuilder):
                 phases,
             )
             if pcp_context is None and qsa_union_zero_d2h():
-                metadata.qsa_seq_lens_cpu = common_attn_metadata.seq_lens_cpu_upper_bound
+                metadata.qsa_seq_lens_cpu = getattr(common_attn_metadata, "seq_lens_cpu_upper_bound", None)
             if not quantized:
                 return metadata
             # For dense prefill, materialize a bounded superset of the selected

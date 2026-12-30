@@ -39,7 +39,7 @@ from vllm.v1.attention.backends.short_conv_attn import (
 from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 
 from vllm_ascend.attention.utils import wait_for_kv_layer_from_connector
-from vllm_ascend.models.qwen4_exp.opt_config import ple_prepack_conv_weight
+from vllm_ascend.models.qwen4_exp.opt_config import ple_aicore_argsort, ple_prepack_conv_weight
 from vllm_ascend.ops.recurrent_pcp import PCPRecurrentMetadataBuilderMixin, pcp_gather_tokens, pcp_scatter_tokens
 from vllm_ascend.ops.triton_ple import (
     ple_conv_decode,
@@ -569,6 +569,52 @@ def _patch_legacy_prefill(ple_layer_cls: type[Any]) -> None:
     setattr(ple_layer_cls, method_name, _short_conv_dilated_prefill_batched)
 
 
+def _cast_ple_argsort_for_aicore(
+    orig_argsort: Callable[..., Any],
+    input: torch.Tensor,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """Cast NPU integer/bool stable argsort keys to float32 for AiCore dispatch."""
+    stable = bool(kwargs.get("stable", args[2] if len(args) >= 3 else False))
+    if (
+        stable
+        and isinstance(input, torch.Tensor)
+        and input.device.type == "npu"
+        and input.dtype in (torch.int64, torch.int32, torch.bool)
+    ):
+        return orig_argsort(input.to(torch.float32), *args, **kwargs)
+    return orig_argsort(input, *args, **kwargs)
+
+
+def _patch_ple_argsort_aicore(
+    builder_cls: type[Any] = PleShortConvAttentionMetadataBuilder,
+) -> None:
+    """Keep PleShortConvAttentionMetadataBuilder stable argsort on AiCore when opt-in enabled."""
+    original_attr = "_ascend_original_build_argsort"
+    if hasattr(builder_cls, original_attr):
+        return
+    orig_build = builder_cls.build
+    setattr(builder_cls, original_attr, orig_build)
+
+    @wraps(orig_build)
+    def wrapped_build(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not ple_aicore_argsort():
+            return orig_build(self, *args, **kwargs)
+        orig_argsort = torch.argsort
+
+        def _aicore_argsort(input: torch.Tensor, *a: Any, **kw: Any) -> Any:
+            return _cast_ple_argsort_for_aicore(orig_argsort, input, *a, **kw)
+
+        torch.argsort = _aicore_argsort  # type: ignore[assignment]
+        try:
+            return orig_build(self, *args, **kwargs)
+        finally:
+            torch.argsort = orig_argsort  # type: ignore[assignment]
+
+    builder_cls.build = wrapped_build  # type: ignore[method-assign]
+
+
 def patch_upstream_ple_short_conv() -> None:
     """Install Ascend PLE runtime adaptations on the upstream classes."""
     from vllm.models.qwen4_exp.amd import ple_layer as upstream_ple_layer
@@ -590,6 +636,7 @@ def patch_upstream_ple_short_conv() -> None:
     patch_modelslim_ple()
 
     _patch_legacy_prefill(Qwen4ExpPLELayer)
+    _patch_ple_argsort_aicore()
 
 
 __all__ = ["patch_upstream_ple_short_conv"]

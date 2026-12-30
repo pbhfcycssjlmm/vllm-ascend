@@ -22,6 +22,7 @@ MANIFEST_PATH = REPO_ROOT / "vllm_ascend" / "models" / "qwen4_exp" / "FEATURE_LI
 STATIC_KERNEL_PATH = REPO_ROOT / "vllm_ascend" / "compilation" / "static_kernel.py"
 WORKER_PATH = REPO_ROOT / "vllm_ascend" / "worker" / "worker.py"
 ATTENTION_DISPATCH_PATH = REPO_ROOT / "vllm_ascend" / "models" / "qwen4_exp" / "attention_dispatch.py"
+PLE_PATH = REPO_ROOT / "vllm_ascend" / "models" / "qwen4_exp" / "ple.py"
 QSA_PATH = REPO_ROOT / "vllm_ascend" / "models" / "qwen4_exp" / "qsa.py"
 INPUT_ADAPTER_PATH = REPO_ROOT / "vllm_ascend" / "models" / "qwen4_exp" / "input_adapter.py"
 PATCH_GREEDY_PATH = REPO_ROOT / "vllm_ascend" / "patch" / "worker" / "patch_greedy_sampler.py"
@@ -94,6 +95,7 @@ class TestTeamBRegistryAndHygiene(unittest.TestCase):
             "qsa_union_zero_d2h",
             "greedy_sampler_fastpath",
             "qsa_presplit_mrope",
+            "ple_aicore_argsort",
         )
         for key in keys:
             self.assertIn(key, self.opt.FEATURE_REGISTRY)
@@ -107,6 +109,7 @@ class TestTeamBRegistryAndHygiene(unittest.TestCase):
                     "VLLM_ASCEND_STATIC_KERNEL_FREEZE": "1",
                     "VLLM_ASCEND_QSA_UNION_ZERO_D2H": "1",
                     "VLLM_ASCEND_GREEDY_SAMPLER_FASTPATH": "1",
+                    "VLLM_ASCEND_PLE_AICORE_ARGSORT": "1",
                 }
             ),
             {},
@@ -122,6 +125,7 @@ class TestTeamBRegistryAndHygiene(unittest.TestCase):
             STATIC_KERNEL_PATH,
             WORKER_PATH,
             ATTENTION_DISPATCH_PATH,
+            PLE_PATH,
             QSA_PATH,
             INPUT_ADAPTER_PATH,
             PATCH_GREEDY_PATH,
@@ -356,9 +360,19 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
 
             def __getitem__(self, item):
                 if isinstance(item, slice):
-                    return _FakeTensor(self._data[item], device=self.device.type, dtype=self.dtype)
+                    return _FakeTensor(
+                        self._data[item],
+                        device=self.device.type,
+                        dtype=self.dtype,
+                        pin_memory=self.pin_memory,
+                    )
                 if isinstance(item, list):
-                    return _FakeTensor([self._data[i] for i in item], device=self.device.type, dtype=self.dtype)
+                    return _FakeTensor(
+                        [self._data[i] for i in item],
+                        device=self.device.type,
+                        dtype=self.dtype,
+                        pin_memory=self.pin_memory,
+                    )
                 return self._data[item]
 
             def index_select(self, _dim, idx):
@@ -393,6 +407,8 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
             def fill_(self, _val):
                 return self
 
+        pinned_allocs: list[int] = []
+
         class _FakeTorch:
             int32 = "int32"
             int64 = "int64"
@@ -406,11 +422,26 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
             @staticmethod
             def empty(size, dtype="int32", device="cpu", pin_memory=False):
                 dev = device.type if hasattr(device, "type") else device
+                if pin_memory:
+                    pinned_allocs.append(size)
                 return _FakeTensor([0] * size, device=dev, dtype=dtype, pin_memory=pin_memory)
 
         tree = ast.parse(ATTENTION_DISPATCH_PATH.read_text(encoding="utf-8"), filename=str(ATTENTION_DISPATCH_PATH))
-        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "prepare_qsa_union_batches")
-        sub_mod = ast.Module(body=[fn], type_ignores=[])
+        wanted_assigns = {
+            "_UNION_STAGING_RING_SIZE",
+            "_UNION_STAGING_MIN_ELEMS",
+            "_UNION_STAGING_RING",
+            "_UNION_STAGING_IDX",
+        }
+        wanted_funcs = {"_get_union_staging", "prepare_qsa_union_batches"}
+        nodes = [
+            n
+            for n in tree.body
+            if (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in n.targets))
+            or (isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id in wanted_assigns)
+            or (isinstance(n, ast.FunctionDef) and n.name in wanted_funcs)
+        ]
+        sub_mod = ast.Module(body=nodes, type_ignores=[])
         ast.fix_missing_locations(sub_mod)
 
         ns: dict[str, object] = {
@@ -422,6 +453,7 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         }
         exec(compile(sub_mod, str(ATTENTION_DISPATCH_PATH), "exec"), ns)
         prep_fn = ns["prepare_qsa_union_batches"]
+        get_staging = ns["_get_union_staging"]
 
         plan = SimpleNamespace(
             union_batches=(
@@ -432,19 +464,28 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         seq_cpu = _FakeTensor([100, 200, 300], device="cpu")
         bt = _FakeTensor([1, 2, 3], device="npu")
 
-        # Stock default: D2H occurs, non-pinned blocking H2D
+        # Stock default: D2H occurs, non-pinned blocking H2D, ring stays untouched
         out_stock = prep_fn(plan, seq_npu, bt, candidate_slots=64)
         self.assertEqual(len(d2h_calls), 1)
         self.assertEqual(pinned_calls, [(False, False)])
+        self.assertEqual(pinned_allocs, [])
         self.assertEqual(out_stock.prepared_union_batches[0].seq_lens_cpu.tolist(), [100, 300])
 
-        # Opt-in Zero-D2H + pinned async H2D: zero D2H calls, pinned non_blocking H2D
+        # Opt-in Zero-D2H + 4-slot pinned ring async H2D: 6 calls only allocate 4 ring slots
         d2h_calls.clear()
         pinned_calls.clear()
-        out_opt = prep_fn(plan, seq_npu, bt, candidate_slots=64, seq_lens_cpu=seq_cpu, use_pinned_h2d=True)
+        for _ in range(6):
+            out_opt = prep_fn(plan, seq_npu, bt, candidate_slots=64, seq_lens_cpu=seq_cpu, use_pinned_h2d=True)
         self.assertEqual(d2h_calls, [])
-        self.assertEqual(pinned_calls, [(True, True)])
+        self.assertEqual(pinned_calls, [(True, True)] * 6)
+        self.assertEqual(pinned_allocs, [32768] * 4)
         self.assertEqual(out_opt.prepared_union_batches[0].seq_lens_cpu.tolist(), [100, 300])
+
+        # Oversized request grows its ring slot cleanly
+        big = get_staging(40000, True)
+        self.assertEqual(big.numel(), 40000)
+        self.assertTrue(big.pin_memory)
+        self.assertEqual(pinned_allocs[-1], 40000)
 
     def test_qsa_and_worker_and_input_adapter_wire_opt_in_guards(self) -> None:
         qsa_src = QSA_PATH.read_text(encoding="utf-8")
@@ -461,6 +502,108 @@ class TestQsaUnionZeroD2HAndPresplitMropeAst(unittest.TestCase):
         self.assertIn("if self._prepared_cos is not None and self._prepared_sin is not None:", ia_src)
         self.assertIn("cos if cos.is_contiguous() else cos.contiguous()", ia_src)
         self.assertIn("if pending_gathered is not None:", ia_src)
+
+        ple_src = PLE_PATH.read_text(encoding="utf-8")
+        self.assertIn("_patch_ple_argsort_aicore()", ple_src)
+        self.assertIn("def _cast_ple_argsort_for_aicore(", ple_src)
+        ple_added = ple_src[ple_src.index("def _cast_ple_argsort_for_aicore(") :]
+        for forbidden in ("910B", "910C", "950", "310P", "op-wiki", "/Users/"):
+            self.assertNotIn(forbidden, ple_added)
+        for forbidden in ("op-wiki", "/Users/"):
+            self.assertNotIn(forbidden, ple_src)
+            self.assertNotIn(forbidden, ATTENTION_DISPATCH_PATH.read_text(encoding="utf-8"))
+
+
+class TestPleAiCoreArgsortAst(unittest.TestCase):
+    def test_ple_argsort_default_off_opt_in_cast_and_exception_restore(self) -> None:
+        from functools import wraps
+
+        opt = _load_opt_config()
+        recorded: list[tuple[str, str, bool]] = []
+
+        class _FakeTensor:
+            def __init__(self, device: str, dtype: str) -> None:
+                self.device = SimpleNamespace(type=device)
+                self.dtype = dtype
+
+            def to(self, dtype: str):
+                return _FakeTensor(self.device.type, dtype)
+
+        class _FakeTorch:
+            int64 = "int64"
+            int32 = "int32"
+            bool = "bool"
+            float32 = "float32"
+            Tensor = _FakeTensor
+
+            @staticmethod
+            def argsort(inp, dim=-1, descending=False, stable=False):
+                recorded.append((inp.device.type, inp.dtype, bool(stable)))
+                return inp
+
+        class _FakeBuilder:
+            def build(self, tensor, *, stable=True, positional=False, boom=False):
+                if boom:
+                    _FakeTorch.argsort(tensor, stable=stable)
+                    raise RuntimeError("boom")
+                if positional:
+                    return _FakeTorch.argsort(tensor, -1, False, stable)
+                return _FakeTorch.argsort(tensor, stable=stable)
+
+        tree = ast.parse(PLE_PATH.read_text(encoding="utf-8"), filename=str(PLE_PATH))
+        wanted = {"_cast_ple_argsort_for_aicore", "_patch_ple_argsort_aicore"}
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+        sub_mod = ast.Module(body=nodes, type_ignores=[])
+        ast.fix_missing_locations(sub_mod)
+
+        ns: dict[str, object] = {
+            "Any": object,
+            "Callable": object,
+            "wraps": wraps,
+            "torch": _FakeTorch,
+            "ple_aicore_argsort": opt.ple_aicore_argsort,
+            "PleShortConvAttentionMetadataBuilder": _FakeBuilder,
+        }
+        exec(compile(sub_mod, str(PLE_PATH), "exec"), ns)
+
+        patch_fn = ns["_patch_ple_argsort_aicore"]
+        patch_fn(_FakeBuilder)
+        patch_fn(_FakeBuilder)  # idempotent
+        builder = _FakeBuilder()
+        orig_argsort = _FakeTorch.argsort
+
+        # Default OFF: zero patching, original dtypes preserved
+        with patch.dict(os.environ, {}, clear=True):
+            builder.build(_FakeTensor("npu", "int64"), stable=True)
+            builder.build(_FakeTensor("npu", "bool"), stable=True)
+        self.assertEqual(recorded, [("npu", "int64", True), ("npu", "bool", True)])
+        self.assertIs(_FakeTorch.argsort, orig_argsort)
+
+        # Opt-in ON: NPU int64/int32/bool stable=True -> float32 (kw + positional);
+        # unstable, CPU, or already float32 remain untouched
+        recorded.clear()
+        with patch.dict(os.environ, {"VLLM_ASCEND_PLE_AICORE_ARGSORT": "1"}, clear=True):
+            builder.build(_FakeTensor("npu", "int64"), stable=True)
+            builder.build(_FakeTensor("npu", "int32"), stable=True, positional=True)
+            builder.build(_FakeTensor("npu", "bool"), stable=True)
+            builder.build(_FakeTensor("npu", "int64"), stable=False)
+            builder.build(_FakeTensor("cpu", "int64"), stable=True)
+            builder.build(_FakeTensor("npu", "float32"), stable=True)
+            with self.assertRaises(RuntimeError):
+                builder.build(_FakeTensor("npu", "int64"), stable=True, boom=True)
+        self.assertEqual(
+            recorded,
+            [
+                ("npu", "float32", True),
+                ("npu", "float32", True),
+                ("npu", "float32", True),
+                ("npu", "int64", False),
+                ("cpu", "int64", True),
+                ("npu", "float32", True),
+                ("npu", "float32", True),
+            ],
+        )
+        self.assertIs(_FakeTorch.argsort, orig_argsort)
 
 
 if __name__ == "__main__":
